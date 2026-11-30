@@ -8,6 +8,7 @@ pub mod notes;
 pub mod pager;
 pub mod prs;
 pub mod qa;
+pub mod reminders;
 pub mod session;
 pub mod settings;
 pub mod tasks;
@@ -31,6 +32,7 @@ pub enum Tab {
     Prs,
     Tasks,
     Todo,
+    Reminders,
     Usage,
     Brain,
     Notes,
@@ -39,12 +41,13 @@ pub enum Tab {
 }
 
 impl Tab {
-    pub const ALL: [Tab; 10] = [
+    pub const ALL: [Tab; 11] = [
         Tab::Sessions,
         Tab::Claw,
         Tab::Prs,
         Tab::Tasks,
         Tab::Todo,
+        Tab::Reminders,
         Tab::Usage,
         Tab::Brain,
         Tab::Notes,
@@ -59,6 +62,7 @@ impl Tab {
             Tab::Prs => "PRs",
             Tab::Tasks => "Tasks",
             Tab::Todo => "Todo",
+            Tab::Reminders => "Reminders",
             Tab::Usage => "Usage",
             Tab::Brain => "Memory",
             Tab::Notes => "Notepad",
@@ -74,6 +78,7 @@ impl Tab {
             Tab::Prs => "PR",
             Tab::Tasks => "Ta",
             Tab::Todo => "To",
+            Tab::Reminders => "Re",
             Tab::Usage => "Us",
             Tab::Brain => "Me",
             Tab::Notes => "No",
@@ -95,12 +100,53 @@ impl Tab {
     }
 }
 
+/// A tab that is pinging (a reminder has fallen due): its label shimmers at this animation `phase`
+/// (0..1, swept per frame) instead of the plain inactive grey, until the tab is looked at.
+#[derive(Debug, Clone, Copy)]
+pub struct Ping {
+    pub tab: Tab,
+    pub phase: f32,
+}
+
+/// One bright highlight sweeping across a label, cyan → white, like Claude Code's "max" effort. One
+/// span per character so the gradient shows; RGB (downsampled to xterm-256 where the terminal needs
+/// it). `phase` 0..1 moves the highlight from just left of the text to just past its right.
+fn shimmer_spans(text: &str, phase: f32) -> Vec<Span<'static>> {
+    const BASE: (f32, f32, f32) = (46.0, 196.0, 209.0);
+    const HI: (f32, f32, f32) = (240.0, 248.0, 250.0);
+    const BAND: f32 = 2.2;
+    let chars: Vec<char> = text.chars().collect();
+    let n = chars.len() as f32;
+    let center = -BAND + (n + 2.0 * BAND) * phase.clamp(0.0, 1.0);
+    chars
+        .into_iter()
+        .enumerate()
+        .map(|(i, ch)| {
+            let d = (i as f32 - center) / BAND;
+            let g = (-(d * d) * 2.3).exp();
+            let mix = |a: f32, b: f32| (a + (b - a) * g).round().clamp(0.0, 255.0) as u8;
+            Span::styled(
+                ch.to_string(),
+                Style::default()
+                    .fg(Color::Rgb(
+                        mix(BASE.0, HI.0),
+                        mix(BASE.1, HI.1),
+                        mix(BASE.2, HI.2),
+                    ))
+                    .add_modifier(Modifier::BOLD),
+            )
+        })
+        .collect()
+}
+
 /// The bar and each tab's `[x0, x1)` columns, for clicks. Full titles when they fit, then
-/// short ones, then only the active tab between `‹ ›` arrows that step to its neighbours.
+/// short ones, then only the active tab between `‹ ›` arrows that step to its neighbours. A
+/// `ping`ing tab (not the active one) shimmers.
 pub fn tab_bar(
     active: Tab,
     width: u16,
     badge: Option<String>,
+    ping: Option<Ping>,
 ) -> (Line<'static>, Vec<(Tab, u16, u16)>) {
     let width = width as usize;
     let on = Style::default()
@@ -124,7 +170,13 @@ pub fn tab_bar(
             let w = width_of(&s) as u16;
             hits.push((t, x, x + w));
             x += w;
-            spans.push(Span::styled(s, if t == active { on } else { off }));
+            if t == active {
+                spans.push(Span::styled(s, on));
+            } else if let Some(p) = ping.filter(|p| p.tab == t) {
+                spans.extend(shimmer_spans(&s, p.phase));
+            } else {
+                spans.push(Span::styled(s, off));
+            }
         }
         return (Line::from(spans), hits);
     }
@@ -231,6 +283,11 @@ pub trait View {
     }
     /// Contribute this tab's cached numbers to the Claw character card, when it has any.
     fn card_stat(&self, _s: &mut CardStat) {}
+    /// Whether this tab is pinging for attention right now (a reminder has fallen due): the bar
+    /// shimmers its label until the tab is looked at. Only the Reminders tab says yes.
+    fn ping(&self) -> bool {
+        false
+    }
 }
 
 /// The keys every tab shares at its top level (no input, no pager open).
@@ -268,6 +325,7 @@ impl Tabs {
                     Tab::Prs => Box::new(prs::PrsView::new()),
                     Tab::Tasks => Box::new(tasks::TasksView::new()),
                     Tab::Todo => Box::new(todo::TodoView::new()),
+                    Tab::Reminders => Box::new(reminders::RemindersView::new()),
                     Tab::Usage => Box::new(usage::UsageView::new()),
                     Tab::Brain => Box::new(notes::NotesView::brain()),
                     Tab::Notes => Box::new(notes::NotesView::notepad()),
@@ -344,7 +402,7 @@ mod tests {
 
     #[test]
     fn tab_bar_degrades_with_width() {
-        let (wide, hits) = tab_bar(Tab::Sessions, 120, None);
+        let (wide, hits) = tab_bar(Tab::Sessions, 120, None, None);
         let w = text(&wide);
         for t in Tab::ALL {
             assert!(w.contains(t.title()), "{w}");
@@ -352,15 +410,16 @@ mod tests {
         let &(_, x0, x1) = hits.iter().find(|h| h.0 == Tab::Prs).unwrap();
         assert_eq!(hit(&hits, (x0 + x1) / 2), Some(Tab::Prs));
 
-        let (mid, _) = tab_bar(Tab::Prs, 40, None);
+        // The eleven short labels (` Xx ` each) need 44 columns.
+        let (mid, _) = tab_bar(Tab::Prs, 44, None, None);
         let m = text(&mid);
-        assert!(width_of(&m) <= 40, "{m}");
+        assert!(width_of(&m) <= 44, "{m}");
         for t in Tab::ALL {
             assert!(m.contains(t.short()), "{m}");
         }
 
         // A phone: only the active tab, with arrows that step to its neighbours.
-        let (tiny, hits) = tab_bar(Tab::Brain, 14, None);
+        let (tiny, hits) = tab_bar(Tab::Brain, 14, None, None);
         let s = text(&tiny);
         assert!(width_of(&s) <= 14, "{s}");
         assert!(
@@ -370,7 +429,7 @@ mod tests {
         assert_eq!(hit(&hits, 0), Some(Tab::Usage));
         assert_eq!(hit(&hits, width_of(&s) as u16 - 1), Some(Tab::Notes));
 
-        let (none, hits) = tab_bar(Tab::Sessions, 0, None);
+        let (none, hits) = tab_bar(Tab::Sessions, 0, None, None);
         assert_eq!(width_of(&text(&none)), 0);
         assert_eq!(hit(&hits, 0), None);
     }
@@ -405,7 +464,36 @@ mod tests {
 
     #[test]
     fn the_sessions_label_carries_its_badge() {
-        let (l, _) = tab_bar(Tab::Prs, 120, Some("⏸2".into()));
+        let (l, _) = tab_bar(Tab::Prs, 120, Some("⏸2".into()), None);
         assert!(text(&l).contains("Sessions ⏸2"), "{}", text(&l));
+    }
+
+    #[test]
+    fn a_pinging_tab_shimmers_unless_it_is_active() {
+        let ping = Some(Ping {
+            tab: Tab::Reminders,
+            phase: 0.5,
+        });
+        // The pinging tab still reads as its name, but drawn as many RGB char-spans, not one grey.
+        let (l, _) = tab_bar(Tab::Sessions, 120, None, ping);
+        assert!(text(&l).contains("Reminders"), "{}", text(&l));
+        let rgb = l
+            .spans
+            .iter()
+            .filter(|s| matches!(s.style.fg, Some(Color::Rgb(..))))
+            .count();
+        assert!(
+            rgb >= "Reminders".len(),
+            "expected a gradient, got {rgb} rgb spans"
+        );
+        // The active tab never shimmers, even when it is the one pinging.
+        let (active, _) = tab_bar(Tab::Reminders, 120, None, ping);
+        assert!(
+            active
+                .spans
+                .iter()
+                .all(|s| !matches!(s.style.fg, Some(Color::Rgb(..)))),
+            "the active tab should not shimmer"
+        );
     }
 }

@@ -108,8 +108,9 @@ const HARNESSES_ROUTE = /^\/api\/hosts\/([^/]+)\/harnesses$/;
 /** A saved note's JSON body: the note (≤ 2 MB, lib/notes.mjs) plus room for escaping. */
 const NOTE_SAVE_LIMIT = 6 * 1024 * 1024;
 const TODO_ROUTE = /^\/api\/hosts\/([^/]+)\/todo$/;
+const REMINDERS_ROUTE = /^\/api\/hosts\/([^/]+)\/reminders$/;
 const TASKS_ROUTE = /^\/api\/hosts\/([^/]+)\/tasks$/;
-/** A todo line, as `bearclaw todo add` takes it. */
+/** A todo line or a reminder's text, as the CLI takes it. */
 const TODO_TEXT_MAX = 300;
 /** `bearclaw harness list` runs `pi --list-models` (a node start): keep its answer a while. */
 const HARNESSES_TTL_MS = 10 * 60 * 1000;
@@ -838,6 +839,12 @@ export function createApi({
       return forHost({ req, url, host: decodeURIComponent(td[1]), local: () => localTodo(req) });
     }
 
+    const rm = REMINDERS_ROUTE.exec(url.pathname);
+    if (rm) {
+      if (req.method !== 'GET' && req.method !== 'POST') throw new HttpError('method not allowed', 405);
+      return forHost({ req, url, host: decodeURIComponent(rm[1]), local: () => localReminders(req) });
+    }
+
     const tk = TASKS_ROUTE.exec(url.pathname);
     if (tk) {
       if (req.method !== 'GET') throw new HttpError('method not allowed', 405);
@@ -1327,6 +1334,38 @@ export function createApi({
     } catch (err) {
       if (err instanceof HttpError) throw err;
       throw cliFailure(err, 'todo');
+    }
+  }
+
+  async function localReminders(req) {
+    if (typeof cli?.reminders !== 'function') throw new HttpError('reminders are not available on this server', 501);
+    try {
+      if (req.method === 'GET') return { status: 200, body: { host: config.self, ...(await cli.reminders()) } };
+      const body = (await readJsonBody(req)) ?? {};
+      const reply = async (edit) => ({ status: 200, body: { host: config.self, ...(await cli.remindEdit(edit)) } });
+      if (body.op === 'add') {
+        const text = typeof body.text === 'string' ? body.text.replace(/\s+/g, ' ').trim() : '';
+        if (!text || text.length > TODO_TEXT_MAX) throw new HttpError(`text must be one line of 1..${TODO_TEXT_MAX} characters`, 400);
+        const at = typeof body.at === 'string' && body.at.trim() ? body.at.trim() : null;
+        const link = typeof body.link === 'string' && /^https?:\/\/\S+$/.test(body.link.trim()) ? body.link.trim() : null;
+        return reply({ op: 'add', text, at, link });
+      }
+      if (body.op === 'snooze') {
+        if (!Number.isInteger(body.id) || body.id < 1) throw new HttpError('id must be a reminder number', 400);
+        const dur = typeof body.for === 'string' && body.for.trim() ? body.for.trim() : null;
+        const until = typeof body.until === 'string' && body.until.trim() ? body.until.trim() : null;
+        if (!dur && !until) throw new HttpError('snooze needs for or until', 400);
+        return reply({ op: 'snooze', id: body.id, for: dur, until });
+      }
+      if (body.op === 'done' || body.op === 'rm') {
+        if (!Number.isInteger(body.id) || body.id < 1) throw new HttpError('id must be a reminder number', 400);
+        return reply({ op: body.op, id: body.id });
+      }
+      if (body.op === 'ack') return reply({ op: 'ack' });
+      throw new HttpError('op must be add, snooze, done, rm or ack', 400);
+    } catch (err) {
+      if (err instanceof HttpError) throw err;
+      throw cliFailure(err, 'reminders');
     }
   }
 

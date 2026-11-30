@@ -287,6 +287,7 @@ button at the right end of the tab bar, on any tab — reloads now):
 | Notepad | your own notes (`.md` and `.txt`) in `notes.root` (default `~/notes`) · same keys as Memory; a title ending in `.txt` makes a plain-text note |
 | Settings | one page: config file, web server (and whether it answers), brain folder and hook, Productive org and token, spawn dirs, repos, PR scope · `e` edits the config, re-read on return |
 | Todo | one-line work items (`bearclaw todo`): ● in progress (with its session ⧉ and a Productive task ↗ when it has them), ○ open, ✓ done in the last 3 days · Enter opens the task in the browser, or goes to the session · `g` go to the session · `n` add · `x` done / reopen · `c` start a Claude session on the item (it claims it) · `d` delete (asks `y`). Re-read whenever a session writes it |
+| Reminders | reminders (`bearclaw remind`): ● due, ○ upcoming, · no date, ✓ done · due ones on top. A due reminder makes this tab's name shimmer (and fires a notification) until you open the tab · `n` add (`text @ when`, e.g. `Call bank @ tomorrow 9:00`) · `x` done / reopen · `s` snooze (`1` +1h · `2` +3h · `3` tomorrow 9:00) · `d` delete (asks `y`) · Enter opens its link. Re-read whenever it is written |
 | Usage | `bearclaw usage` as gauges (session, weekly, per model), reset times, extra usage |
 | Tasks | your open [Productive](https://productive.io) tasks — only those assigned to you right now (each task's assignee is checked: the API's assignee filter lags) — grouped by workflow status in board order (`g` switches to grouping by project), due date first within a group (overdue red) · Enter (or `o`) opens the task in Productive in the browser |
 
@@ -501,6 +502,30 @@ The todo is `$BEARCLAW_TODO_FILE`, else `${XDG_STATE_HOME:-~/.local/state}/bearc
 | `bearclaw todo rm <id>` | remove an item |
 | `bearclaw sticky set <bullet…> [--session <t>]` | replace the calling session's note: one bullet per argument, one line each, at most 6 |
 | `bearclaw sticky show [<target>] [--json]` | a session's note |
+
+## Reminders
+
+One-line notes with an optional link and an optional due time, scheduled by Claw or added by you,
+shown on the dashboard's **Reminders** tab. A reminder with no time just sits in the list; one with
+a time *pings* when it falls due — the Reminders tab's name shimmers and a notification goes out
+(macOS Notification Center while `watch` runs, Web Push to subscribed phones while the web server
+runs) — until you open the tab (which acknowledges it) or mark it done or snooze it. The file is
+`$BEARCLAW_REMINDERS_FILE`, else `${XDG_STATE_HOME:-~/.local/state}/bearclaw/reminders.json` (every
+change locked; the web server only reads it). Not tied to a session.
+
+`<when>` is a relative `+2h` / `30m` / `3d` / `1w`; `tomorrow` or `tomorrow 14:30`; a bare `15:00`
+(today); `2026-12-02` (09:00 local); `2026-12-02 14:30` / `2026-12-02T14:30`; or an RFC 3339 instant.
+
+| command | does |
+| --- | --- |
+| `bearclaw remind` / `remind list [--json]` | the reminders: `● #id text ⟐ when ↗ link` (● due, ○ upcoming, · no date, ✓ done); due first, then upcoming, then undated |
+| `bearclaw remind add <text…> [--at <when>] [--link <url>]` | add one (`--task` is an alias of `--link`); omit `--at` for no time |
+| `bearclaw remind snooze <id> (--for <dur> \| --until <when>)` | push its due time out (`--for 1h`, `--until "2026-12-02 14:30"`) — it pings again when it arrives |
+| `bearclaw remind done <id>` | mark it done |
+| `bearclaw remind rm <id>` | remove it |
+| `bearclaw remind ack` | acknowledge everything due now (stop the ping); the reminders stay |
+
+The `--json` shape is `{ version, nextId, items: [{ id, text, link?, dueMs?, done, ackedMs?, createdMs, updatedMs }] }` (`dueMs`/`ackedMs` epoch ms, UTC; absent `dueMs` means no time).
 
 ## Pull requests
 

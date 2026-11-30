@@ -18,6 +18,7 @@ pub mod procs;
 pub mod productive;
 pub mod prs;
 pub mod qa;
+pub mod reminders;
 pub mod repos;
 pub mod snapshot;
 pub mod stack;

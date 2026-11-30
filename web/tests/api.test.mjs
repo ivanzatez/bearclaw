@@ -666,6 +666,54 @@ test('todo and tasks routes go through the CLI and check what they are given', a
   assert.match(failed.body.error, /no Productive token/);
 });
 
+test('reminders route goes through the CLI and checks what it is given', async (t) => {
+  const host = fakeHost('solo', []);
+  const items = [{ id: 1, text: 'Ship it', dueMs: 2_000_000, done: false }];
+  host.cli.reminders = async () => ({ version: 1, nextId: 2, items });
+  host.cli.remindEdit = async (edit) => (host.calls.push(['remindEdit', edit]), { version: 1, nextId: 3, items });
+  const config = normalizeConfig({ self: 'solo' }, { env: {}, home: '/home/tester' });
+  const server = createHttpServer({ handleApi: createApi({ config, ...host, warmBearclaw: false }), uiDir: null });
+  const base = await listen(server);
+  t.after(() => server.close());
+  assert.equal((await get(`${base}/api/hosts/solo/reminders`)).body.items.length, 1);
+  assert.equal((await post(`${base}/api/hosts/solo/reminders`, { op: 'add', text: '  call   bank ', at: 'tomorrow 9:00', link: 'https://t/1' })).status, 200);
+  assert.equal((await post(`${base}/api/hosts/solo/reminders`, { op: 'snooze', id: 1, for: '1h' })).status, 200);
+  assert.equal((await post(`${base}/api/hosts/solo/reminders`, { op: 'done', id: 1 })).status, 200);
+  assert.equal((await post(`${base}/api/hosts/solo/reminders`, { op: 'ack' })).status, 200);
+  assert.equal((await post(`${base}/api/hosts/solo/reminders`, { op: 'add', text: ' ' })).status, 400);
+  assert.equal((await post(`${base}/api/hosts/solo/reminders`, { op: 'snooze', id: 1 })).status, 400); // needs for/until
+  assert.equal((await post(`${base}/api/hosts/solo/reminders`, { op: 'rm', id: 'x' })).status, 400);
+  assert.deepEqual(host.calls.filter((c) => c[0] === 'remindEdit').map((c) => c[1]), [
+    { op: 'add', text: 'call bank', at: 'tomorrow 9:00', link: 'https://t/1' },
+    { op: 'snooze', id: 1, for: '1h', until: null },
+    { op: 'done', id: 1 },
+    { op: 'ack' },
+  ]);
+});
+
+test('the CLI wrapper for reminders runs --local remind commands', async () => {
+  const calls = [];
+  const run = async (_bin, args) => (calls.push(args), { stdout: '{"version":1,"items":[]}', stderr: '' });
+  const cli = createBearclawCli({ run, bin: '/x/bearclaw' });
+  await cli.remindEdit({ op: 'add', text: 'call bank', at: 'tomorrow 9:00', link: 'https://t/1' });
+  await cli.remindEdit({ op: 'snooze', id: 2, for: '1h' });
+  await cli.remindEdit({ op: 'snooze', id: 2, until: '2026-12-02 14:30' });
+  await cli.remindEdit({ op: 'done', id: 3 });
+  await cli.remindEdit({ op: 'ack' });
+  assert.deepEqual(calls, [
+    ['--local', 'remind', 'add', 'call bank', '--at', 'tomorrow 9:00', '--link', 'https://t/1'],
+    ['--local', 'remind', 'list', '--json'],
+    ['--local', 'remind', 'snooze', '2', '--for', '1h'],
+    ['--local', 'remind', 'list', '--json'],
+    ['--local', 'remind', 'snooze', '2', '--until', '2026-12-02 14:30'],
+    ['--local', 'remind', 'list', '--json'],
+    ['--local', 'remind', 'done', '3'],
+    ['--local', 'remind', 'list', '--json'],
+    ['--local', 'remind', 'ack'],
+    ['--local', 'remind', 'list', '--json'],
+  ]);
+});
+
 test('the CLI wrappers for Claw, tasks and the todo run --local commands and surface the CLI reason', async () => {
   const calls = [];
   const run = async (bin, args) => {

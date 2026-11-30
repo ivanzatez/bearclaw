@@ -381,6 +381,11 @@ struct Dash {
     claw_card: Option<(Instant, claw_card::Stats)>,
     /// A new session being started in the background: its tmux session name, or why not.
     spawning: Option<Receiver<std::result::Result<String, String>>>,
+    /// When the dashboard started — the shimmer's wall-clock phase, so it animates smoothly
+    /// whatever the redraw cadence.
+    anim_start: Instant,
+    /// A reminder is due and unacknowledged: the Reminders tab shimmers and the redraw speeds up.
+    reminder_ping: bool,
 }
 
 /// A tmux session drawn inside the dashboard.
@@ -779,6 +784,29 @@ fn spinner_frame(tick: u64) -> &'static str {
     FRAMES[(tick as usize) % FRAMES.len()]
 }
 
+/// Ring the Notification Center once for each reminder that has newly fallen due and isn't yet
+/// acknowledged. `reminded` remembers what rang this run, keyed by (id, due time), so a snooze
+/// (which moves the due time) rings again but a still-due reminder does not.
+fn notify_due_reminders(reminded: &mut std::collections::HashSet<(u64, i64)>) {
+    let now = chrono::Utc::now().timestamp_millis();
+    let Ok(reminders) = crate::core::reminders::load(&crate::core::reminders::path()) else {
+        return;
+    };
+    for it in reminders.pinging_items(now) {
+        let Some(due) = it.due_ms else { continue };
+        if reminded.insert((it.id, due)) {
+            notify(
+                "Reminder",
+                &format!(
+                    "{} · {}",
+                    it.text,
+                    crate::core::reminders::due_label(due, now)
+                ),
+            );
+        }
+    }
+}
+
 /// What one terminal event means to an open rename buffer.
 ///
 /// Everything that isn't a key press maps to [`RenameAction::None`] — mouse
@@ -863,7 +891,11 @@ fn run_tui(o: WatchOpts) -> Result<()> {
         claw_error: None,
         claw_card: None,
         spawning: None,
+        anim_start: Instant::now(),
+        reminder_ping: false,
     };
+    // Reminders already notified about this run, by (id, due time), so one firing rings once.
+    let mut reminded: std::collections::HashSet<(u64, i64)> = std::collections::HashSet::new();
     let mut tabs = Tabs::new();
     let mut naming = Naming::new(&loaded.cfg.naming);
     let sync_tmux = loaded.cfg.naming.sync_tmux();
@@ -949,6 +981,8 @@ fn run_tui(o: WatchOpts) -> Result<()> {
             // New sessions get a title, and a session whose first prompt has
             // landed since gets a better one. A no-op once the bearclaw is titled.
             naming.autotitle(&rows);
+            // A reminder that just fell due rings the Notification Center once.
+            notify_due_reminders(&mut reminded);
         }
         // The registry knows nothing about titles, and `rows` came from it.
         apply_titles(&mut rows, &naming.titles);
@@ -960,6 +994,7 @@ fn run_tui(o: WatchOpts) -> Result<()> {
         clamp_offset(&mut dash, rows.len());
 
         tabs.tick_all();
+        dash.reminder_ping = tabs.view(Tab::Reminders).is_some_and(|v| v.ping());
         if let Some(t) = dash.term.as_mut() {
             t.embed.pump();
         }
@@ -1035,13 +1070,16 @@ fn run_tui(o: WatchOpts) -> Result<()> {
             })
             .map_err(Error::Io)?;
 
-        // A live terminal redraws at screen pace; the dashboard alone is calmer.
+        // A live terminal redraws at screen pace; a pinging reminder shimmers at ~20 fps; the
+        // dashboard alone is calmer.
         let wait = if dash.term.is_some()
             || dash.spawning.is_some()
             || dash.claw_starting.is_some()
             || (tabs.active == Tab::Claw && dash.claw.is_some())
         {
             16
+        } else if dash.reminder_ping {
+            50
         } else {
             250
         };
@@ -1734,7 +1772,12 @@ fn draw_app(
     let [bar, body] = Layout::vertical([Constraint::Length(1), Constraint::Min(0)]).areas(f.area());
     let waiting = rows.iter().filter(|r| r.is_waiting()).count();
     let badge = (waiting > 0).then(|| format!("⏸{waiting}"));
-    let (line, hits) = tabs::tab_bar(tabs.active, bar.width, badge);
+    // A pinging reminder shimmers its tab: a highlight swept across the label ~0.9×/second.
+    let ping = dash.reminder_ping.then(|| tabs::Ping {
+        tab: Tab::Reminders,
+        phase: (dash.anim_start.elapsed().as_secs_f32() * 0.9).fract(),
+    });
+    let (line, hits) = tabs::tab_bar(tabs.active, bar.width, badge, ping);
     let used = width_of(
         &line
             .spans
@@ -2454,6 +2497,8 @@ mod tests {
             claw_error: None,
             claw_card: None,
             spawning: None,
+            anim_start: Instant::now(),
+            reminder_ping: false,
         }
     }
 
@@ -2796,7 +2841,7 @@ mod tests {
     #[test]
     fn taps_leave_an_open_terminal() {
         use crossterm::event::{MouseButton, MouseEvent, MouseEventKind};
-        let (_, hits) = tabs::tab_bar(Tab::Sessions, 120, None);
+        let (_, hits) = tabs::tab_bar(Tab::Sessions, 120, None, None);
         let tap = |column, row| MouseEvent {
             kind: MouseEventKind::Down(MouseButton::Left),
             column,

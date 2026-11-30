@@ -826,6 +826,28 @@ export interface TodoResponse {
 }
 export type TodoEdit = { op: 'add'; text: string; task?: string } | { op: 'done' | 'rm'; id: number }
 
+/** GET/POST /api/hosts/:host/reminders — `bearclaw remind list --json`. `dueMs` absent = no time. */
+export interface Reminder {
+  id: number
+  text: string
+  link?: string | null
+  dueMs?: number | null
+  done: boolean
+  /** The due time the user has acknowledged; when ≥ dueMs the reminder is no longer pinging. */
+  ackedMs?: number | null
+  createdMs: number
+  updatedMs: number
+}
+export interface RemindersResponse {
+  host: string
+  items: Reminder[]
+}
+export type RemindEdit =
+  | { op: 'add'; text: string; at?: string | null; link?: string | null }
+  | { op: 'snooze'; id: number; for?: string | null; until?: string | null }
+  | { op: 'done' | 'rm'; id: number }
+  | { op: 'ack' }
+
 /** GET /api/hosts/:host/tasks — `bearclaw tasks --json`: your open Productive tasks, board order. */
 export interface ProductiveTask {
   id: string

@@ -21,7 +21,7 @@ const PRESENCE_MS = 45 * 1000;
 const COOLDOWN_MS = 30 * 1000;
 const BODY_MAX = 160;
 
-export const DEFAULT_EVENTS = Object.freeze({ waiting: true, done: true });
+export const DEFAULT_EVENTS = Object.freeze({ waiting: true, done: true, reminder: true });
 
 const b64url = (buf) => Buffer.from(buf).toString('base64url');
 const unb64url = (s) => Buffer.from(String(s), 'base64url');
@@ -178,6 +178,7 @@ export function createIdleProbe({ run, platform = process.platform, cacheMs = 50
  * @param deps
  *   dir           where vapid.json and subscriptions.json live
  *   listSessions  async () => sessions (each with host, session_id, status, …) or null on failure
+ *   listReminders async () => reminder rows ({ id, text, dueMs, done, ackedMs }) or null — the due ones ring a push
  *   lastReply     async (session) => the newest assistant message { kind, text } or null
  *   idleMs        async () => ms since this machine's last keyboard/mouse input, or null (unknown: treated as away)
  *   send          sendWebPush (tests inject a fake)
@@ -186,6 +187,7 @@ export function createIdleProbe({ run, platform = process.platform, cacheMs = 50
 export function createPush({
   dir,
   listSessions,
+  listReminders = async () => null,
   lastReply = async () => null,
   idleMs = async () => null,
   send = sendWebPush,
@@ -200,6 +202,7 @@ export function createPush({
   let subs = null; // [{ endpoint, keys, events, awayOnly, createdAt, lastSentAt, lastError }]
   const presence = new Map(); // endpoint -> { visible, at }
   const sentAt = new Map(); // `${kind} ${key}` -> ms (cooldown)
+  const reminded = new Set(); // `${id}:${dueMs}` of reminders already pushed, so one firing rings once
   let prev = null; // Map key -> status, null until the first poll after someone subscribed
   let timer = null;
   let ticking = null;
@@ -289,6 +292,41 @@ export function createPush({
     };
   }
 
+  /** Reminders that have newly fallen due (and aren't acknowledged) each ring a high-priority push
+   * once — keyed by (id, due time), so a snooze rings again but a still-due one does not. */
+  async function reminderPass() {
+    let list = null;
+    try {
+      list = await listReminders();
+    } catch {
+      return false;
+    }
+    if (!Array.isArray(list)) return false;
+    if (reminded.size > 1000) reminded.clear();
+    const t = now();
+    const idle = await idleMs();
+    const atMachine = idle != null && idle < awayMs;
+    let changed = false;
+    for (const r of list) {
+      if (!r || r.done || typeof r.dueMs !== 'number' || r.dueMs > t) continue; // not due
+      if (typeof r.ackedMs === 'number' && r.ackedMs >= r.dueMs) continue; // already acknowledged
+      const key = `${r.id}:${r.dueMs}`;
+      if (reminded.has(key)) continue;
+      reminded.add(key);
+      const payload = { title: 'Reminder', body: notificationText(r.text) || 'Reminder', tag: `reminder-${r.id}`, url: '/#/reminders' };
+      for (const sub of [...subs]) {
+        if (!sub.events?.reminder) continue;
+        const p = presence.get(sub.endpoint);
+        if (p?.visible && now() - p.at < PRESENCE_MS) continue;
+        if (sub.awayOnly && atMachine) continue;
+        await deliver(sub, payload, 'high');
+        changed = true;
+      }
+      lastEvent = { at: now(), kind: 'reminder', key };
+    }
+    return changed;
+  }
+
   async function tick() {
     if (ticking) return ticking;
     ticking = (async () => {
@@ -297,6 +335,8 @@ export function createPush({
         prev = null;
         return;
       }
+      // Reminders fire independently of the session poll (and even if it fails).
+      if (await reminderPass()) await saveSubs();
       const sessions = await listSessions();
       if (!Array.isArray(sessions)) return;
       // The first poll after someone subscribed only learns the current states.

@@ -52,6 +52,8 @@ import type {
   TasksResponse,
   TodoEdit,
   TodoResponse,
+  RemindEdit,
+  RemindersResponse,
   UploadResponse,
   PrSpawnResponse,
   PrWorktree,
@@ -308,6 +310,8 @@ export const api = {
   startClaw: (o: Opts = {}) => request<ClawStatus>('/api/claw', { ...o, method: 'POST', body: {} }),
   todo: (host: string, o: Opts = {}) => request<TodoResponse>(`${hostPath(host)}/todo`, o),
   editTodo: (host: string, edit: TodoEdit, o: Opts = {}) => request<TodoResponse>(`${hostPath(host)}/todo`, { ...o, method: 'POST', body: edit }),
+  reminders: (host: string, o: Opts = {}) => request<RemindersResponse>(`${hostPath(host)}/reminders`, o),
+  editReminders: (host: string, edit: RemindEdit, o: Opts = {}) => request<RemindersResponse>(`${hostPath(host)}/reminders`, { ...o, method: 'POST', body: edit }),
   tasks: (host: string, o: Opts = {}) => request<TasksResponse>(`${hostPath(host)}/tasks`, o),
 
   /** Session stacks on `host` (404 / 501 on servers that predate stacks — see lib/stacks.ts `stacksMissing`). */

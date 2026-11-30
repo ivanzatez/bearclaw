@@ -511,6 +511,27 @@ export function createBearclawCli({ run, bin = 'bearclaw', timeoutMs = 8000 } = 
     return todo();
   }
 
+  /** The reminders: `bearclaw --local remind list --json` → `{ version, nextId, items: [...] }`. */
+  const reminders = ({ timeoutMs: t = 10 * 1000 } = {}) => jsonCommand(['--local', 'remind', 'list', '--json'], 'bearclaw remind', t);
+
+  /** Change the reminders: `add` (text, at, link), `snooze` (id, for|until), `done`/`rm` (id), `ack`; resolves the list after it. */
+  async function remindEdit({ op, text, at, link, id, for: dur, until, timeoutMs: t = 10 * 1000 }) {
+    let args;
+    if (op === 'add') args = ['--local', 'remind', 'add', text, ...(at ? ['--at', at] : []), ...(link ? ['--link', link] : [])];
+    else if (op === 'snooze') args = ['--local', 'remind', 'snooze', String(id), ...(until ? ['--until', until] : ['--for', dur])];
+    else if (op === 'ack') args = ['--local', 'remind', 'ack'];
+    else args = ['--local', 'remind', op, String(id)]; // done, rm
+    try {
+      await run(bin, args, { timeout: t, env: { ...process.env, NO_COLOR: '1' } });
+    } catch (err) {
+      const e = wrap(err, `bearclaw remind ${op}`, t);
+      const why = String(err?.stderr ?? '').trim().split('\n').pop()?.replace(/^(bearclaw:\s*)?(Error:\s*)?/i, '').trim();
+      if (why && !e.timedOut) e.message = why;
+      throw e;
+    }
+    return reminders();
+  }
+
   return {
     bin,
     list,
@@ -518,6 +539,8 @@ export function createBearclawCli({ run, bin = 'bearclaw', timeoutMs = 8000 } = 
     tasks,
     todo,
     todoEdit,
+    reminders,
+    remindEdit,
     nameAll,
     nameOne,
     rename,

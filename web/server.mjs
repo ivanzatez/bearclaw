@@ -172,6 +172,14 @@ const push = createPush({
     // Claw and the voice operator are talked to, not watched: no notification on every reply.
     return body.hosts.filter((h) => h.ok).flatMap((h) => h.sessions.filter((s) => !s.claw && !s.operator).map((s) => ({ ...s, host: h.name })));
   },
+  // Reminders on this machine: the due ones ring a push (lib/reminders.rs, via the CLI).
+  listReminders: async () => {
+    try {
+      return (await cli.reminders()).items ?? [];
+    } catch {
+      return null;
+    }
+  },
   lastReply: async (s) => {
     if (s.host !== config.self) return null;
     const r = await transcripts.messages(s, 8);

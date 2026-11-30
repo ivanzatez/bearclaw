@@ -25,6 +25,7 @@ import { ListScreen } from '@/screens/ListScreen'
 import { NotesScreen } from '@/screens/NotesScreen'
 import { OperatorScreen } from '@/screens/OperatorScreen'
 import { PrsScreen } from '@/screens/PrsScreen'
+import { RemindersScreen } from '@/screens/RemindersScreen'
 import { SessionScreen } from '@/screens/SessionScreen'
 import { SettingsScreen } from '@/screens/SettingsScreen'
 import { TasksScreen } from '@/screens/TasksScreen'
@@ -72,6 +73,9 @@ export default function App() {
                   </Route>
                   <Route path="/todo">
                     <TodoScreen />
+                  </Route>
+                  <Route path="/reminders">
+                    <RemindersScreen />
                   </Route>
                   <Route path="/tasks">
                     <TasksScreen />

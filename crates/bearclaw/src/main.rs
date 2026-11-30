@@ -5,9 +5,9 @@ use colored::Colorize;
 
 use bearclaw::cli::{
     brain as brain_cmd, brief as brief_cmd, claw as claw_cmd, commands, config_cmd, group,
-    hosts as host_cmds, init, jobs as jobs_cmd, mcp, prs as prs_cmd, repos as repos_cmd, restore,
-    skill, stack as stack_cmds, tasks as tasks_cmd, tmux as tmux_cmds, todo as todo_cmd,
-    usage as usage_cmd, web,
+    hosts as host_cmds, init, jobs as jobs_cmd, mcp, prs as prs_cmd, reminders as remind_cmd,
+    repos as repos_cmd, restore, skill, stack as stack_cmds, tasks as tasks_cmd, tmux as tmux_cmds,
+    todo as todo_cmd, usage as usage_cmd, web,
 };
 use bearclaw::core::config;
 use bearclaw::core::discovery::Backend;
@@ -502,6 +502,12 @@ enum Commands {
     Sticky {
         #[command(subcommand)]
         action: todo_cmd::StickyAction,
+    },
+
+    /// Reminders: one-line notes with an optional link and due time that ping when due (add, list, done, snooze, rm)
+    Remind {
+        #[command(subcommand)]
+        action: Option<remind_cmd::RemindAction>,
     },
 
     /// Claw, the operator session behind the dashboard's Claw tab: find or start it, its workspace
@@ -1007,6 +1013,8 @@ fn placement(c: &Commands) -> Placement {
         // Run by a session about itself: always here, found through the process tree.
         | Commands::Todo { .. }
         | Commands::Sticky { .. }
+        // Local state file, like the todo; the web server reaches it with `--local`.
+        | Commands::Remind { .. }
         | Commands::Probe => Placement::Here,
         _ => Placement::Dispatch(Scope::SelfHost),
     }
@@ -1540,6 +1548,7 @@ set one with: bearclaw config set hosts.{h}.ssh <alias>"
         Commands::Tasks { json } => tasks_cmd::run(json)?,
         Commands::Todo { action } => todo_cmd::run_todo(action)?,
         Commands::Sticky { action } => todo_cmd::run_sticky(action)?,
+        Commands::Remind { action } => remind_cmd::run_remind(action)?,
         Commands::Mcp {
             http,
             bind,

@@ -11,6 +11,7 @@ pub mod init;
 pub mod jobs;
 pub mod mcp;
 pub mod prs;
+pub mod reminders;
 pub mod render;
 pub mod repos;
 pub mod restore;

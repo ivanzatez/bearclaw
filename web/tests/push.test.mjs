@@ -226,6 +226,36 @@ test('createPush drops a subscription the push service says is gone, and test() 
   await assert.rejects(push.test(sub.endpoint), /not subscribed/);
 });
 
+test('createPush rings a due reminder once per due time, and never an acknowledged one', async (t) => {
+  let reminders = [];
+  const { push, sent, advance } = await setup(t, { listReminders: async () => reminders });
+  const { sub } = fakeSubscription();
+  await push.subscribe({ subscription: sub, awayOnly: false });
+  // Scheduled for later → nothing yet.
+  reminders = [{ id: 1, text: 'Ship it', dueMs: 2_000_000, done: false }];
+  await push.tick();
+  assert.equal(sent.length, 0);
+  // Fallen due → one high-priority push pointing at the Reminders tab.
+  advance(1_500_000);
+  await push.tick();
+  assert.deepEqual(
+    sent.map((s) => [s.payload.title, s.payload.body, s.urgency, s.payload.url]),
+    [['Reminder', 'Ship it', 'high', '/#/reminders']],
+  );
+  // Still due on the next poll → no repeat.
+  await push.tick();
+  assert.equal(sent.length, 1);
+  // Snoozed (a new due time) then due again → rings again.
+  reminders = [{ id: 1, text: 'Ship it', dueMs: 3_000_000, done: false }];
+  advance(1_000_000);
+  await push.tick();
+  assert.equal(sent.length, 2);
+  // Already acknowledged (ackedMs ≥ dueMs) → silent.
+  reminders = [{ id: 2, text: 'Seen it', dueMs: 3_400_000, done: false, ackedMs: 3_400_000 }];
+  await push.tick();
+  assert.equal(sent.length, 2);
+});
+
 test('createPush rejects bad preferences', async (t) => {
   const { push } = await setup(t);
   const { sub } = fakeSubscription();

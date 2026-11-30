@@ -458,3 +458,32 @@
   0%, 100% { transform: scaleY(0.3); }
   50% { transform: scaleY(1); }
 }
+
+/* Reminders: a due reminder makes its tab label shimmer (a highlight swept across it, in the
+   accent colour), like Claude Code's "max" effort — until you open the Reminders tab. */
+@keyframes tab-shimmer {
+  from { background-position: 200% 0; }
+  to { background-position: 0 0; }
+}
+.tab-shimmer {
+  background-image: linear-gradient(
+    90deg,
+    var(--primary) 0%,
+    var(--primary) 35%,
+    color-mix(in oklab, var(--primary) 30%, white) 50%,
+    var(--primary) 65%,
+    var(--primary) 100%
+  );
+  background-size: 200% 100%;
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+  animation: tab-shimmer 1.1s linear infinite;
+}
+@media (prefers-reduced-motion: reduce) {
+  .tab-shimmer {
+    animation: none;
+    background: none;
+    color: var(--primary);
+  }
+}

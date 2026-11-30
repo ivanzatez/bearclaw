@@ -140,7 +140,7 @@ bearclaw restore                           # bring sessions back after a reboot
 | area | commands |
 | --- | --- |
 | Claude sessions | `list` · `peek` · `send` · `rename` · `name` · `spawn` · `handoff` · `watch` (the dashboard) · `skill` |
-| work list | `todo` · `sticky` · `brain` |
+| work list | `todo` · `sticky` · `remind` · `brain` |
 | tmux sessions | `tmux list\|enter\|last\|new\|kill\|rename\|stale` (alias `t`), shortcuts `enter` · `last` · `new` |
 | after a reboot | `restore`: the sessions that were running, brought back with the same tmux layout and `claude --resume` |
 | pull requests | `prs` · `pr checkout` · `pr spawn` · `pr cleanup-worktrees` |

@@ -413,9 +413,10 @@ JSON over HTTP, errors as `{ "error": "..." }`. At a high level:
 | POST | `/api/speak` | `{ text }` (markdown is fine: code, tables, URLs and ids are dropped, at most ~4000 chars) → `audio/mpeg` via OpenAI `gpt-4o-mini-tts`; always this server. Key: `$OPENAI_TEXT_TO_SPEECH_API_KEY` (env, else Keychain), else the transcription key (which needs the audio scope). 400 nothing to say, 501 without a key, 502 upstream errors, 429 rate limit |
 | GET/POST | `/api/claw` | Claw, the dashboard's operator, on this server: `{ host, dir, session }` (`session`: its row, stamped `claw: true` in `/api/bearclaw` and left out of the UI's session lists and of push notifications; null when not running). POST: `bearclaw --local claw start --json` (finds or starts it in tmux) → `+ { tmuxSession }`; 501 on an older CLI |
 | GET/POST | `/api/hosts/:host/todo` | the todo (`bearclaw --local todo list --json` + `host`); POST `{ op: "add", text, task? }` (one line ≤ 300 chars, `task` an http(s) URL) \| `{ op: "done" \| "rm", id }` runs that `bearclaw todo` command and answers the list. 400 bad body. Proxied once to a peer |
+| GET/POST | `/api/hosts/:host/reminders` | the reminders (`bearclaw --local remind list --json` + `host`); POST `{ op: "add", text, at?, link? }` (one line ≤ 300 chars, `at` a `<when>` string per [cli.md](cli.md#reminders), `link` an http(s) URL) \| `{ op: "snooze", id, for? , until? }` \| `{ op: "done" \| "rm", id }` \| `{ op: "ack" }` runs that `bearclaw remind` command and answers the list. 400 bad body. Proxied once to a peer |
 | GET | `/api/hosts/:host/tasks` | your open Productive tasks: `bearclaw --local tasks --json` + `host`; 502 with the CLI's reason (no token, no org), 504 on timeout. Proxied once to a peer (70 s) |
 | — | notes routes with `?book=brain\|notepad` | the dashboard's Memory tab (the brain; `brain.root` / `~/.brainrc` / `~/brain`) and Notepad (`notes.root` / `~/notes`) through the same explorer; host entries list them as `books`. These two are writable: `PUT …/notes/file?book=…&path=…` `{ text, mtime? }` saves a markdown or text note (created with its folders; no extension → `.md`), 409 when the file changed since `mtime` or has age-encrypted blocks, 405 on the read-only `web.notes` explorer |
-| GET | `/api/push?endpoint=<url>` | [push notifications](#push-notifications), always this server: that device's `{ subscribed, events: { waiting, done }, awayOnly, lastSentAt, lastError }` (`{ subscribed: false }` for an unknown endpoint). `/api/settings` carries `push: { enabled, publicKey }` (the VAPID key) |
+| GET | `/api/push?endpoint=<url>` | [push notifications](#push-notifications), always this server: that device's `{ subscribed, events: { waiting, done, reminder }, awayOnly, lastSentAt, lastError }` (`{ subscribed: false }` for an unknown endpoint). `/api/settings` carries `push: { enabled, publicKey }` (the VAPID key) |
 | POST | `/api/push/subscribe` | `{ subscription, events?, awayOnly? }` (`subscription` = the browser's `PushSubscription.toJSON()`; its endpoint must be an https URL of a known push service: Apple, Google, Mozilla, Microsoft) → the device as above. Again with the same endpoint updates its preferences. 400 bad subscription or preferences |
 | POST | `/api/push/unsubscribe` · `/api/push/presence` · `/api/push/test` | `{ endpoint }` → forget the device · `{ endpoint, visible }`: the app is on screen there (nothing is sent to it for 45 s after a `visible: true`) · send it a test notification now (404 not subscribed, 502 with the push service's refusal) |
 | GET/POST | `/api/operator` | the [voice operator](#voice-operator): `{ host, dir, session }` (`session`: its `bearclaw list` row, null when not running); POST finds it or starts it → `+ { started, tmuxSession }` (409 when a tmux session `operator` exists without it). Served by the first host of `web.operator.hosts` that answers (proxied with `?local=1`; an unreachable peer, or one without an operator, passes to the next); 503 when none does |
@@ -475,8 +476,8 @@ until it is used, which keeps it from being cleared again.
 ## Push notifications
 
 A phone (or any browser) can get a notification when a session starts waiting on the user
-(status → `waiting`: a question or a permission prompt) or finishes its turn (`busy` → `idle`).
-Settings → Notifications subscribes the device: `ui/public/sw.js` is the service worker (push
+(status → `waiting`: a question or a permission prompt) or finishes its turn (`busy` → `idle`), or
+when a [reminder](cli.md#reminders) falls due. Settings → Notifications subscribes the device: `ui/public/sw.js` is the service worker (push
 only, no fetch handler), `pushManager.subscribe` runs with the server's VAPID key, and the
 subscription goes to `POST /api/push/subscribe`. iOS offers push only to the app added to the
 Home Screen and opened from there, over HTTPS (`tailscale serve`).
@@ -492,7 +493,11 @@ reply, the session as the tag (a newer notification replaces the older one), and
 a tap opens. A device is skipped while its app is on screen (presence pings every 30 s) and,
 with `awayOnly` (the default), while this machine has had keyboard or mouse input in the last
 2 minutes (`ioreg` `HIDIdleTime`; unknown counts as away). The same event for the same session
-is sent at most every 30 s. A 404/410 from the push service drops the device.
+is sent at most every 30 s. A 404/410 from the push service drops the device. The same poll also
+reads this host's reminders (`bearclaw --local remind list --json`): one that is due and not yet
+acknowledged rings a high-priority `reminder` push (`url: /#/reminders`) once per due time — a
+snooze rings again, a still-due one does not. This is independent of the `watch` dashboard, which
+rings the macOS Notification Center for the same reminders.
 
 ## Voice memos
 

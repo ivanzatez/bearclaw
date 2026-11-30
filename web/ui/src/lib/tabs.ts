@@ -2,7 +2,7 @@
 // Claw tab's card instead (and #/usage stays reachable); the brain is called Memory here. QA: a
 // presenter session talks you through work by voice and you interrupt it (the dashboard's QA tab opens it).
 
-export type TabId = 'sessions' | 'claw' | 'prs' | 'tasks' | 'todo' | 'memory' | 'notepad' | 'qa' | 'settings'
+export type TabId = 'sessions' | 'claw' | 'prs' | 'tasks' | 'todo' | 'reminders' | 'memory' | 'notepad' | 'qa' | 'settings'
 
 export const TABS: readonly { id: TabId; label: string; route: string }[] = [
   { id: 'sessions', label: 'Sessions', route: '/' },
@@ -10,6 +10,7 @@ export const TABS: readonly { id: TabId; label: string; route: string }[] = [
   { id: 'prs', label: 'PRs', route: '/prs' },
   { id: 'tasks', label: 'Tasks', route: '/tasks' },
   { id: 'todo', label: 'Todo', route: '/todo' },
+  { id: 'reminders', label: 'Reminders', route: '/reminders' },
   { id: 'memory', label: 'Memory', route: '/memory' },
   { id: 'notepad', label: 'Notepad', route: '/notepad' },
   { id: 'qa', label: 'QA', route: '/qa' },
