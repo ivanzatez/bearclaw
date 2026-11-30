@@ -696,6 +696,7 @@ test('analysis route lists through the CLI and acks', async (t) => {
   const body = { analyses: [{ name: 'report-health', unread: true, report: { text: 'ok' } }], unread: 1 };
   host.cli.analysis = async () => body;
   host.cli.analysisAck = async () => (host.calls.push(['analysisAck']), { ...body, analyses: [{ ...body.analyses[0], unread: false }], unread: 0 });
+  host.cli.analysisSave = async (spec) => (host.calls.push(['analysisSave', spec]), body);
   const config = normalizeConfig({ self: 'solo' }, { env: {}, home: '/home/tester' });
   const server = createHttpServer({ handleApi: createApi({ config, ...host, warmBearclaw: false }), uiDir: null });
   const base = await listen(server);
@@ -703,20 +704,33 @@ test('analysis route lists through the CLI and acks', async (t) => {
   assert.equal((await get(`${base}/api/hosts/solo/analysis`)).body.unread, 1);
   assert.equal((await post(`${base}/api/hosts/solo/analysis`, { op: 'ack' })).body.unread, 0);
   assert.equal((await post(`${base}/api/hosts/solo/analysis`, { op: 'nope' })).status, 400);
-  assert.deepEqual(host.calls.filter((c) => c[0] === 'analysisAck'), [['analysisAck']]);
+  // save validates name, schedule and dir.
+  assert.equal((await post(`${base}/api/hosts/solo/analysis`, { op: 'save', name: 'bad name', schedule: '0 10 * * 1', dir: '/d' })).status, 400);
+  assert.equal((await post(`${base}/api/hosts/solo/analysis`, { op: 'save', name: 'ok', schedule: '  ', dir: '/d' })).status, 400);
+  assert.equal((await post(`${base}/api/hosts/solo/analysis`, { op: 'save', name: 'ok', schedule: '0 10 * * 1', dir: '', prompt: 'p' })).status, 400);
+  assert.equal((await post(`${base}/api/hosts/solo/analysis`, { op: 'save', name: 'ok', schedule: '0 10 * * 1', dir: '/d', model: 'opus', enabled: false, prompt: 'do it' })).status, 200);
+  assert.deepEqual(host.calls.find((c) => c[0] === 'analysisSave')[1], { name: 'ok', schedule: '0 10 * * 1', dir: '/d', model: 'opus', enabled: false, prompt: 'do it' });
 });
 
 test('the CLI wrapper for analysis runs --local analysis commands', async () => {
   const calls = [];
-  const run = async (_bin, args) => (calls.push(args), { stdout: '{"analyses":[],"unread":0}', stderr: '' });
+  const run = async (_bin, args, opts) => (calls.push([args, opts?.input]), { stdout: '{"analyses":[],"unread":0}', stderr: '' });
   const cli = createBearclawCli({ run, bin: '/x/bearclaw' });
   await cli.analysis();
   await cli.analysisAck();
-  assert.deepEqual(calls, [
-    ['--local', 'analysis', 'list', '--json'],
-    ['--local', 'analysis', 'ack'],
-    ['--local', 'analysis', 'list', '--json'],
-  ]);
+  await cli.analysisSave({ name: 'x', schedule: '0 10 * * 1', dir: '/d', model: 'opus', enabled: false, prompt: 'hi' });
+  assert.deepEqual(
+    calls.map((c) => c[0]),
+    [
+      ['--local', 'analysis', 'list', '--json'],
+      ['--local', 'analysis', 'ack'],
+      ['--local', 'analysis', 'list', '--json'],
+      ['--local', 'analysis', 'save', '--name', 'x', '--schedule', '0 10 * * 1', '--dir', '/d', '--model', 'opus', '--disabled', '--prompt-stdin'],
+      ['--local', 'analysis', 'list', '--json'],
+    ],
+  );
+  // The prompt went in on stdin.
+  assert.equal(calls[3][1], 'hi');
 });
 
 test('the CLI wrapper for reminders runs --local remind commands', async () => {

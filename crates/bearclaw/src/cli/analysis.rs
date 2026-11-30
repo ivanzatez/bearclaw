@@ -20,6 +20,24 @@ pub enum AnalysisAction {
     },
     /// Mark every analysis seen — stop the Analysis tab shimmering
     Ack,
+    /// Create or change an analysis (a job under `jobs`): writes the config and its prompt file
+    Save {
+        #[arg(long)]
+        name: String,
+        /// A 5-field cron (the dashboard builds it from the simple picker)
+        #[arg(long)]
+        schedule: String,
+        #[arg(long)]
+        dir: String,
+        #[arg(long)]
+        model: Option<String>,
+        /// Paused? (default: enabled)
+        #[arg(long)]
+        disabled: bool,
+        /// Read the prompt text from stdin and write it to the prompt file
+        #[arg(long)]
+        prompt_stdin: bool,
+    },
 }
 
 fn live_of<'a>(rows: &'a [Session], job: &str) -> Vec<&'a Session> {
@@ -28,16 +46,32 @@ fn live_of<'a>(rows: &'a [Session], job: &str) -> Vec<&'a Session> {
         .collect()
 }
 
+/// The analysis's prompt file path (when it uses one) and its current text — for the web form.
+fn prompt_of(j: &Job) -> (Option<String>, Option<String>) {
+    match &j.prompt {
+        jobs::PromptSrc::File(f) => (
+            Some(f.clone()),
+            std::fs::read_to_string(crate::core::tools::expand_tilde(f)).ok(),
+        ),
+        jobs::PromptSrc::Inline(p) => (None, Some(p.clone())),
+        jobs::PromptSrc::None => (None, None),
+    }
+}
+
 fn analysis_json(j: &Job, st: &jobs::JobState, seen: &analysis::Seen, rows: &[Session]) -> Value {
     let latest = analysis::latest_reported(st);
     let last = st.runs.last();
     let live = live_of(rows, &j.name);
+    let (prompt_file, prompt) = prompt_of(j);
     json!({
         "name": j.name,
         "schedule": j.schedule,
         "scheduleText": j.cron.describe(),
         "enabled": j.enabled,
         "dir": j.dir,
+        "model": j.model,
+        "promptFile": prompt_file,
+        "prompt": prompt,
         "nextRun": j.enabled.then(|| j.cron.next(Local::now()).map(|t| t.timestamp_millis())).flatten(),
         "last": last.map(|r| json!({ "id": r.id, "outcome": r.outcome, "startedAt": r.started_at })),
         "report": latest.map(|r| json!({ "runId": r.id, "text": r.report, "at": r.report_at })),
@@ -102,6 +136,32 @@ pub fn run(action: Option<AnalysisAction>) -> Result<()> {
         }
         AnalysisAction::Ack => {
             analysis::ack_all(&s.jobs)?;
+            Ok(())
+        }
+        AnalysisAction::Save {
+            name,
+            schedule,
+            dir,
+            model,
+            disabled,
+            prompt_stdin,
+        } => {
+            let prompt = if prompt_stdin {
+                let mut buf = String::new();
+                std::io::Read::read_to_string(&mut std::io::stdin(), &mut buf)?;
+                Some(buf)
+            } else {
+                None
+            };
+            analysis::save(&analysis::SaveSpec {
+                name: name.clone(),
+                schedule,
+                dir,
+                model,
+                enabled: !disabled,
+                prompt,
+            })?;
+            println!("saved analysis {name}");
             Ok(())
         }
     }

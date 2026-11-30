@@ -1,6 +1,7 @@
 //! The Analysis tab: scheduled analyses (a view over `bearclaw jobs`). Each row shows its schedule,
 //! last/next run and whether a fresh report is waiting; the tab name shimmers while any report is
-//! unread. Read the report in a pager, run one now, pause/resume, or open the config to add one.
+//! unread. Enter edits an analysis in a form, `n` adds one, `v` reads its report, `r` runs it now,
+//! `p` pauses/resumes.
 
 use std::sync::mpsc::Receiver;
 use std::time::{Duration, Instant};
@@ -13,6 +14,7 @@ use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Borders, List, ListItem, ListState, Paragraph};
 
+use super::analysis_form::{AnalysisForm, FormOutcome};
 use super::pager::Pager;
 use super::{Outcome, View, common_key};
 use crate::cli::render::{ago, column, fit, width_of};
@@ -45,6 +47,8 @@ pub struct AnalysisView {
     sel: usize,
     list: ListState,
     reading: Option<Pager>,
+    /// The config form, open for a new analysis or to edit one.
+    form: Option<AnalysisForm>,
     live: Vec<Session>,
     last_load: Option<Instant>,
     run_rx: Option<Receiver<String>>,
@@ -66,6 +70,7 @@ impl AnalysisView {
             sel: 0,
             list: ListState::default(),
             reading: None,
+            form: None,
             live: Vec::new(),
             last_load: None,
             run_rx: None,
@@ -177,6 +182,27 @@ impl AnalysisView {
             Some(Pager::new(title, report).with_hint("esc back · j/k scroll · g/G top/end"));
     }
 
+    /// Open the config form to edit the selected analysis.
+    fn open_edit(&mut self) {
+        let Some(name) = self.selected().map(|r| r.name.clone()) else {
+            return;
+        };
+        match Settings::load().get(&name) {
+            Some(job) => self.form = Some(AnalysisForm::edit(job)),
+            None => self.set_status(format!("{name}: not in the config any more")),
+        }
+    }
+
+    /// Open the config form for a new analysis, its directory pre-filled from an existing one.
+    fn open_new(&mut self) {
+        let dir = Settings::load()
+            .jobs
+            .first()
+            .map(|j| j.dir.clone())
+            .unwrap_or_default();
+        self.form = Some(AnalysisForm::new(dir));
+    }
+
     fn row_line(r: &Row, width: usize) -> Line<'static> {
         let (mark, color) = if r.unread {
             ("●", Color::Cyan)
@@ -272,7 +298,8 @@ impl View for AnalysisView {
         {
             self.status = None;
         }
-        if self.last_load.is_none_or(|t| t.elapsed() >= RELOAD_EVERY) {
+        // Don't churn the list under an open form (its fields are separate state).
+        if self.form.is_none() && self.last_load.is_none_or(|t| t.elapsed() >= RELOAD_EVERY) {
             self.reload();
         }
     }
@@ -286,7 +313,13 @@ impl View for AnalysisView {
     }
 
     fn typing(&self) -> bool {
-        self.reading.is_some()
+        self.reading.is_some() || self.form.is_some()
+    }
+
+    fn paste(&mut self, text: &str) {
+        if let Some(form) = self.form.as_mut() {
+            form.paste(text);
+        }
     }
 
     fn live(&mut self, _ids: &[String]) {}
@@ -296,6 +329,10 @@ impl View for AnalysisView {
     }
 
     fn draw(&mut self, f: &mut Frame, area: Rect) {
+        if let Some(form) = self.form.as_ref() {
+            form.draw(f, area);
+            return;
+        }
         let unread = self.rows.iter().filter(|r| r.unread).count();
         let mut title = format!(
             " Analysis · {} scheduled · {unread} unread ",
@@ -312,7 +349,7 @@ impl View for AnalysisView {
             .border_style(Style::default().fg(Color::DarkGray))
             .title(fit(&title, area.width.saturating_sub(2) as usize))
             .title_bottom(Line::styled(
-                " ⏎ read report · r run now · p pause/resume · n add · g session · esc back ",
+                " ⏎ edit · v read report · r run now · p pause · n add · g session · esc back ",
                 Style::default().fg(Color::DarkGray),
             ));
         let inner = block.inner(area);
@@ -323,9 +360,7 @@ impl View for AnalysisView {
         }
         if self.rows.is_empty() {
             f.render_widget(
-                Paragraph::new(
-                    " no analyses — n to add one (config `jobs`). Claw can schedule them.",
-                ),
+                Paragraph::new(" no analyses — n to add one. Claw can schedule them too."),
                 inner,
             );
             return;
@@ -343,6 +378,23 @@ impl View for AnalysisView {
     }
 
     fn key(&mut self, k: KeyEvent) -> Outcome {
+        if let Some(form) = self.form.as_mut() {
+            match form.key(k) {
+                FormOutcome::None => {}
+                FormOutcome::Cancel => {
+                    self.form = None;
+                    self.reload();
+                }
+                FormOutcome::Saved(name) => {
+                    self.form = None;
+                    self.set_status(format!("{name}: saved"));
+                    self.reload();
+                }
+                // Keep the form open underneath; the editor overlay draws over it.
+                FormOutcome::EditPrompt(path) => return Outcome::Edit(path),
+            }
+            return Outcome::None;
+        }
         if let Some(p) = self.reading.as_mut() {
             if !p.key(k) {
                 self.reading = None;
@@ -357,7 +409,8 @@ impl View for AnalysisView {
                 self.sel = (self.sel + 1).min(self.rows.len().saturating_sub(1));
             }
             KeyCode::Up | KeyCode::Char('k') => self.sel = self.sel.saturating_sub(1),
-            KeyCode::Enter | KeyCode::Char('o') => self.open_report(),
+            KeyCode::Enter | KeyCode::Char('o') => self.open_edit(),
+            KeyCode::Char('v') => self.open_report(),
             KeyCode::Char('r') => {
                 if let Some(name) = self.selected().map(|r| r.name.clone()) {
                     self.run_now(&name);
@@ -369,7 +422,7 @@ impl View for AnalysisView {
                     self.toggle_pause(&name, enabled);
                 }
             }
-            KeyCode::Char('n') => return Outcome::Edit(config::path()),
+            KeyCode::Char('n') => self.open_new(),
             KeyCode::Char('g') => {
                 if let Some(s) = self.selected().and_then(|r| r.session.clone()) {
                     return Outcome::Session(s);
@@ -430,9 +483,9 @@ mod tests {
             "{s}"
         );
         assert!(s.contains("○ ai-venting"), "{s}");
-        // Enter opens the report in a pager.
+        // `v` opens the report in a pager (Enter now opens the config form instead).
         assert!(v.reading.is_none());
-        v.key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+        v.key(KeyEvent::new(KeyCode::Char('v'), KeyModifiers::NONE));
         assert!(v.reading.is_some());
         assert!(screen(&mut v, 100, 10).contains("All green"));
         // Esc closes it.

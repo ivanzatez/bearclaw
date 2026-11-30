@@ -286,7 +286,7 @@ button at the right end of the tab bar, on any tab — reloads now):
 | Memory | the brain's notes, newest first · `/` filter (every word must match) · Enter/`e` edit · `n` new note (asks for a title) · `x` delete (asks `y`) · Esc clears the filter, then leaves |
 | Settings | one page: config file, web server (and whether it answers), brain folder and hook, Productive org and token, spawn dirs, repos, PR scope · `e` edits the config, re-read on return |
 | Reminders | reminders (`bearclaw remind`): ● due, ○ upcoming, · no date, ✓ done · due ones on top. A due reminder makes this tab's name shimmer (and fires a notification) until you open the tab · `n` add (`text @ when`, e.g. `Call bank @ tomorrow 9:00`) · `x` done / reopen · `s` snooze (`1` +1h · `2` +3h · `3` tomorrow 9:00) · `d` delete (asks `y`) · Enter opens its link. Re-read whenever it is written |
-| Analysis | scheduled analyses (a view over `bearclaw jobs`): ● unread report, ○ scheduled, · paused · due/finished ones on top. When a run finishes its report is captured and this tab's name shimmers until you open it · Enter reads the report in a pager · `r` run now · `p` pause/resume · `n` opens the config to add one · `g` goes to a live session. Re-read every couple of seconds |
+| Analysis | scheduled analyses (a view over `bearclaw jobs`): ● unread report, ○ scheduled, · paused · due/finished ones on top. When a run finishes its report is captured and this tab's name shimmers until you open it · Enter edits one in a form (schedule as a simple daily/weekly/monthly + time picker — cron under the hood — prompt in the editor, model, directory, paused), `n` adds one the same way · `v` reads the report in a pager · `r` run now · `p` pause/resume · `g` goes to a live session. Saving writes `config.json` and the prompt file. Re-read every couple of seconds |
 | Tasks | your open [Productive](https://productive.io) tasks — only those assigned to you right now (each task's assignee is checked: the API's assignee filter lags) — grouped by workflow status in board order (`g` switches to grouping by project), due date first within a group (overdue red) · Enter (or `o`) opens the task in Productive in the browser |
 
 The **Todo**, **Notepad** and **Usage** tabs were removed: the todo's role moved to Reminders (and it still
@@ -546,8 +546,9 @@ The "seen" marker (the latest reported run id you have looked at, per analysis) 
 | --- | --- |
 | `bearclaw analysis` / `analysis list [--json]` | the analyses with their schedule, last/next run, last report and unread state (● unread, ○ scheduled, · paused) |
 | `bearclaw analysis ack` | mark every analysis seen — stop the Analysis tab shimmering |
+| `bearclaw analysis save --name <n> --schedule <cron> --dir <d> [--model <m>] [--disabled] [--prompt-stdin]` | create or change an analysis — writes the `jobs.<n>` config (preserving its other keys, filling a new one's unattended launcher) and, with `--prompt-stdin`, its prompt file from stdin. What the dashboard's Analysis form saves through |
 
-The `--json` shape is `{ analyses: [{ name, schedule, scheduleText, enabled, dir, nextRun, last: { id, outcome, startedAt } | null, report: { runId, text, at } | null, unread, live }], unread }`.
+The `--json` shape is `{ analyses: [{ name, schedule, scheduleText, enabled, dir, model, promptFile, prompt, nextRun, last: { id, outcome, startedAt } | null, report: { runId, text, at } | null, unread, live }], unread }` (`prompt` is the prompt file's current text, for the editor).
 
 ## Pull requests
 

@@ -1382,7 +1382,17 @@ export function createApi({
       if (req.method === 'GET') return { status: 200, body: { host: config.self, ...(await cli.analysis()) } };
       const body = (await readJsonBody(req)) ?? {};
       if (body.op === 'ack') return { status: 200, body: { host: config.self, ...(await cli.analysisAck()) } };
-      throw new HttpError('op must be ack', 400);
+      if (body.op === 'save') {
+        if (!validJobName(body.name)) throw new HttpError('name must be 1-40 of letters, digits, - or _', 400);
+        const schedule = typeof body.schedule === 'string' && body.schedule.trim() ? body.schedule.trim() : null;
+        if (!schedule) throw new HttpError('schedule (a cron) is required', 400);
+        const dir = typeof body.dir === 'string' && body.dir.trim() ? body.dir.trim() : null;
+        if (!dir) throw new HttpError('dir is required', 400);
+        const model = typeof body.model === 'string' && body.model.trim() ? body.model.trim() : null;
+        const prompt = typeof body.prompt === 'string' ? body.prompt : null;
+        return { status: 200, body: { host: config.self, ...(await cli.analysisSave({ name: body.name, schedule, dir, model, enabled: body.enabled !== false, prompt })) } };
+      }
+      throw new HttpError('op must be ack or save', 400);
     } catch (err) {
       if (err instanceof HttpError) throw err;
       throw cliFailure(err, 'analysis');

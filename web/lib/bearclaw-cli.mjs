@@ -457,6 +457,28 @@ export function createBearclawCli({ run, bin = 'bearclaw', timeoutMs = 8000 } = 
     return analysis();
   }
 
+  /** Create or change an analysis: `bearclaw --local analysis save …` (the prompt on stdin); resolves the list after. */
+  async function analysisSave({ name, schedule, dir, model, enabled, prompt, timeoutMs: t = 20 * 1000 }) {
+    const args = [
+      '--local', 'analysis', 'save',
+      '--name', String(name),
+      '--schedule', String(schedule),
+      '--dir', String(dir),
+      ...(model ? ['--model', String(model)] : []),
+      ...(enabled === false ? ['--disabled'] : []),
+      '--prompt-stdin',
+    ];
+    try {
+      await run(bin, args, { timeout: t, input: String(prompt ?? ''), env: { ...process.env, NO_COLOR: '1' } });
+    } catch (err) {
+      const e = wrap(err, 'bearclaw analysis save', t);
+      const why = String(err?.stderr ?? '').trim().split('\n').pop()?.replace(/^(bearclaw:\s*)?(Error:\s*)?/i, '').trim();
+      if (why && !e.timedOut) e.message = why;
+      throw e;
+    }
+    return analysis();
+  }
+
   // `--flag=value` everywhere: a value starting with "-" must not read as a flag.
   const stackList = () => stack(['list']);
   const stackShow = (id) => stack(['show', id]);
@@ -556,6 +578,7 @@ export function createBearclawCli({ run, bin = 'bearclaw', timeoutMs = 8000 } = 
     remindEdit,
     analysis,
     analysisAck,
+    analysisSave,
     nameAll,
     nameOne,
     rename,

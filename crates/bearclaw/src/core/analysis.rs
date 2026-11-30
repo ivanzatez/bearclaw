@@ -7,9 +7,11 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
 
-use crate::core::jobs::{self, Job, JobState, Run};
-use crate::error::Result;
+use crate::core::jobs::{self, Cron, Job, JobState, Run};
+use crate::core::{config, tools};
+use crate::error::{Error, Result};
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
@@ -96,6 +98,145 @@ pub fn ack_all(jobs: &[Job]) -> Result<bool> {
     })
 }
 
+// --- editing an analysis (the dashboard's config form writes through here) ------------------
+
+/// How often an analysis runs, for the simple schedule picker (cron stays under the hood).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Freq {
+    Daily,
+    Weekly,
+    Monthly,
+}
+
+fn single_num(s: &str) -> Option<u32> {
+    let t = s.trim();
+    (!t.is_empty() && t.chars().all(|c| c.is_ascii_digit()))
+        .then(|| t.parse().ok())
+        .flatten()
+}
+
+/// Build a 5-field cron from the simple picker: `minute hour …`. `day` is the weekday (0=Sun..6)
+/// for Weekly or the day-of-month (1..31) for Monthly; it is ignored for Daily.
+pub fn build_cron(freq: Freq, day: u32, hour: u32, minute: u32) -> String {
+    match freq {
+        Freq::Daily => format!("{minute} {hour} * * *"),
+        Freq::Weekly => format!("{minute} {hour} * * {day}"),
+        Freq::Monthly => format!("{minute} {hour} {day} * *"),
+    }
+}
+
+/// Read a cron back into the simple picker, when it fits: `(freq, day, hour, minute)`. `None` for a
+/// custom schedule (steps, ranges, lists, several days) — the form then shows the raw cron instead.
+pub fn parse_simple(cron: &str) -> Option<(Freq, u32, u32, u32)> {
+    let f: Vec<&str> = cron.split_whitespace().collect();
+    if f.len() != 5 {
+        return None;
+    }
+    let minute = single_num(f[0]).filter(|&m| m < 60)?;
+    let hour = single_num(f[1]).filter(|&h| h < 24)?;
+    if f[3] != "*" {
+        return None;
+    }
+    match (f[2], f[4]) {
+        ("*", "*") => Some((Freq::Daily, 0, hour, minute)),
+        ("*", dow) => single_num(dow)
+            .filter(|&d| d < 7)
+            .map(|d| (Freq::Weekly, d, hour, minute)),
+        (dom, "*") => single_num(dom)
+            .filter(|&d| (1..=31).contains(&d))
+            .map(|d| (Freq::Monthly, d, hour, minute)),
+        _ => None,
+    }
+}
+
+/// `~/.config/bearclaw/analyses/` (beside the config), where an analysis's prompt file lives.
+pub fn analyses_dir() -> PathBuf {
+    config::path()
+        .parent()
+        .map(|p| p.join("analyses"))
+        .unwrap_or_else(|| PathBuf::from("analyses"))
+}
+
+/// The default prompt file for an analysis, tildified for the config (`~/.config/bearclaw/analyses/<name>.md`).
+pub fn default_prompt_file(name: &str) -> String {
+    tools::tildify(
+        &analyses_dir()
+            .join(format!("{name}.md"))
+            .display()
+            .to_string(),
+    )
+}
+
+/// Everything the config form (or `bearclaw analysis save`) sets for one analysis.
+pub struct SaveSpec {
+    pub name: String,
+    /// A 5-field cron (build it with [`build_cron`]).
+    pub schedule: String,
+    pub dir: String,
+    pub model: Option<String>,
+    pub enabled: bool,
+    /// The prompt text to write to the prompt file; `None` leaves the file as it is (create empty if missing).
+    pub prompt: Option<String>,
+}
+
+fn write_prompt(prompt_file: &str, text: Option<&str>) -> Result<()> {
+    let path = PathBuf::from(tools::expand_tilde(prompt_file));
+    if let Some(d) = path.parent() {
+        std::fs::create_dir_all(d)?;
+    }
+    match text {
+        Some(t) => std::fs::write(&path, t)?,
+        None if !path.exists() => std::fs::write(&path, "")?,
+        None => {}
+    }
+    Ok(())
+}
+
+/// Create or update an analysis (a job under `jobs` in the config). Preserves any keys the form
+/// doesn't own (`command`, `keep`, `harness`); a new analysis gets the unattended launcher. Writes
+/// the prompt file too. Then the next `jobs tick` picks up the change.
+pub fn save(spec: &SaveSpec) -> Result<()> {
+    if !jobs::valid_name(&spec.name) {
+        return Err(Error::Other(
+            "a name is 1-40 of letters, digits, - or _".into(),
+        ));
+    }
+    Cron::parse(&spec.schedule).map_err(Error::Other)?;
+    if spec.dir.trim().is_empty() {
+        return Err(Error::Other("a directory is required".into()));
+    }
+    let loaded = config::load();
+    let mut job = config::get_path(&loaded.raw, &format!("jobs.{}", spec.name))
+        .filter(|v| v.is_object())
+        .cloned()
+        .unwrap_or_else(|| json!({}));
+    let o = job.as_object_mut().expect("object");
+    o.insert("schedule".into(), json!(spec.schedule));
+    o.insert("dir".into(), json!(spec.dir.trim()));
+    // Standardise on a prompt file; keep an existing one's path so its content is not orphaned.
+    let prompt_file = o
+        .get("promptFile")
+        .and_then(|v| v.as_str())
+        .map(String::from)
+        .unwrap_or_else(|| default_prompt_file(&spec.name));
+    o.insert("promptFile".into(), json!(prompt_file));
+    o.remove("prompt");
+    match spec.model.as_deref().map(str::trim) {
+        Some(m) if !m.is_empty() => {
+            o.insert("model".into(), json!(m));
+        }
+        _ => {
+            o.remove("model");
+        }
+    }
+    o.insert("enabled".into(), json!(spec.enabled));
+    // An analysis runs unattended: a new one needs a launcher that won't stop on a permission prompt.
+    o.entry("command")
+        .or_insert_with(|| json!("claude --dangerously-skip-permissions"));
+    write_prompt(&prompt_file, spec.prompt.as_deref())?;
+    config::patch(&format!("jobs.{}", spec.name), Value::Object(o.clone()))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -129,6 +270,24 @@ mod tests {
         // A newer reported run makes it unread again.
         st.runs.push(reported("r3"));
         assert!(unread("a", &st, &seen));
+    }
+
+    #[test]
+    fn cron_round_trips_through_the_simple_picker() {
+        assert_eq!(build_cron(Freq::Daily, 0, 10, 0), "0 10 * * *");
+        assert_eq!(build_cron(Freq::Weekly, 1, 10, 0), "0 10 * * 1");
+        assert_eq!(build_cron(Freq::Monthly, 15, 9, 30), "30 9 15 * *");
+        assert_eq!(parse_simple("0 10 * * *"), Some((Freq::Daily, 0, 10, 0)));
+        assert_eq!(parse_simple("0 10 * * 1"), Some((Freq::Weekly, 1, 10, 0)));
+        assert_eq!(
+            parse_simple("30 9 15 * *"),
+            Some((Freq::Monthly, 15, 9, 30))
+        );
+        // Custom schedules don't fit the picker.
+        assert_eq!(parse_simple("*/15 9-17 * * 1-5"), None);
+        assert_eq!(parse_simple("0 10 1 jan *"), None);
+        assert_eq!(parse_simple("0 10 * * 1,3"), None);
+        assert_eq!(parse_simple("nonsense"), None);
     }
 
     #[test]

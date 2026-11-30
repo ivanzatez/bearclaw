@@ -855,6 +855,9 @@ export interface Analysis {
   scheduleText: string
   enabled: boolean
   dir: string
+  model: string | null
+  promptFile: string | null
+  prompt: string | null
   nextRun: number | null
   last: { id: string; outcome: string; startedAt: number } | null
   report: { runId: string; text: string | null; at: number | null } | null
@@ -865,6 +868,16 @@ export interface AnalysisResponse {
   host: string
   analyses: Analysis[]
   unread: number
+}
+/** POST /api/hosts/:host/analysis { op:'save' } — create or change an analysis (cron built by the client). */
+export interface AnalysisSave {
+  op: 'save'
+  name: string
+  schedule: string
+  dir: string
+  model?: string | null
+  enabled: boolean
+  prompt?: string | null
 }
 
 /** GET /api/hosts/:host/tasks — `bearclaw tasks --json`: your open Productive tasks, board order. */

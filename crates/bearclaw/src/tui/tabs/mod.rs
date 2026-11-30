@@ -2,6 +2,7 @@
 //! and the pieces they share ([`loader`], [`pager`], [`input`]).
 
 pub mod analysis;
+pub mod analysis_form;
 pub mod editor;
 pub mod input;
 pub mod loader;

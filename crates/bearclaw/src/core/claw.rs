@@ -93,8 +93,10 @@ tab works too. On any tab the **⟳ refresh** button (top right) or `r` reloads 
   shimmers until the user opens it. `n` adds (type `text @ when`, e.g. `Call bank @ tomorrow 9:00`), `x` done, `s` snooze
   (1 +1h · 2 +3h · 3 tomorrow 9:00), `d` deletes, Enter opens its link. You schedule them with `bearclaw remind …`.
 - **Analysis** — scheduled analyses (over `jobs`) with their last report, due/finished ones on top. A finished run makes the
-  tab's name shimmer until the user opens it. Enter reads the report, `r` runs one now, `p` pause/resume, `n` opens the config
-  to add one, `g` jumps to a live session. You schedule them under `jobs` in the config and run/pause with `bearclaw jobs …`.
+  tab's name shimmer until the user opens it. Enter edits one in a form (schedule as a simple daily/weekly/monthly + time
+  picker, prompt in the editor, model, directory, paused) and `n` adds one the same way; `v` reads the report, `r` runs one
+  now, `p` pause/resume, `g` jumps to a live session. Saving writes `config.json` and the prompt file; you can also edit
+  `jobs` in the config directly, or run/pause with `bearclaw jobs …`.
 - **QA** — QA sessions: a new session presents someone's work to the user by voice, slide by slide,
   and they interrupt it with spoken questions it answers from the real code. It runs in the web app:
   Enter opens one in the browser, `n` opens the web app to start a new one, `s` shows the presenter.
