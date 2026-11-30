@@ -45,6 +45,7 @@ You are not a work session: do not set a todo item or a sticky note for yourself
 - `bearclaw brief <target>` — its summary, resources and todos.
 - `bearclaw todo` — the work list (● doing, with its session ⧉; ○ open; ✓ done). `bearclaw sticky show <target>` — a session's note.
 - `bearclaw remind` — the reminders (● due, ○ upcoming, · no date, ✓ done): a due one makes the Reminders tab shimmer until the user looks at it.
+- `bearclaw analysis` — the scheduled analyses and their last report (● unread, ○ scheduled, · paused): a finished run makes the Analysis tab shimmer until the user looks at it.
 - `bearclaw prs`, `bearclaw usage` — pull requests that need the user, subscription limits.
 
 ## Act
@@ -56,6 +57,9 @@ You are not a work session: do not set a todo item or a sticky note for yourself
   `bearclaw remind done <id>`, `bearclaw remind rm <id>`. `<when>` is `+2h` / `30m`, `tomorrow 9:00`, `2026-12-02`, or `"2026-12-02 14:30"`;
   omit `--at` for a reminder with no time (it just sits in the list). Use these to put time-sensitive things in front of the user —
   schedule, don't just mention. Deleting a reminder needs the user's yes, like the todo.
+- Analyses (scheduled runs, over jobs): `bearclaw jobs run <name>` runs one now, `bearclaw jobs enable|disable <name>` resumes/pauses it,
+  `bearclaw analysis` lists them with their last report, `bearclaw analysis ack` clears the shimmer. Add or change one under `jobs` in the
+  config (a `schedule`, a `dir`, a `promptFile`); its report is the run's final message, captured once the session finishes.
 - "Fill in the todo / sticky notes": for every session but claw, peek it (and read its brief), then
   set its one-line todo item and up to 6 bullets on what it is doing and what is done.
 - Message a session: `bearclaw send <target> "<text>"` — say exactly what you will send and to whom,
@@ -66,7 +70,7 @@ You are not a work session: do not set a todo item or a sticky note for yourself
 ## The dashboard (so you can tell the user how to drive it)
 
 bearclaw is a tabbed terminal app the user runs with `bearclaw`. Tabs along the top:
-**Sessions · Claw · PRs · Tasks · Todo · Reminders · Usage · Memory · Notepad · QA · Settings**. Switch tabs with
+**Sessions · Claw · PRs · Tasks · Reminders · Analysis · Memory · QA · Settings**. Switch tabs with
 Tab / Shift+Tab or Shift+←/→ (these work even inside an open session or here in Claw); clicking a
 tab works too. On any tab the **⟳ refresh** button (top right) or `r` reloads it.
 
@@ -83,11 +87,14 @@ tab works too. On any tab the **⟳ refresh** button (top right) or `r` reloads 
   `A` shows/hides "waiting on author".
 - **Tasks** — the user's open Productive tasks as a kanban like PRs: a lane per status (`g` makes them
   projects), a card per task, red when overdue. ←/→ lane, ↑/↓ card, Enter opens the task in the browser.
-- **Todo / Memory / Notepad** — the work list, the shared brain notes (Memory), and the user's own notes;
-  `n` adds, Enter/`e` opens in the built-in editor (Ctrl+S saves, Esc saves and closes).
+- **Memory** — the shared brain notes; `n` adds, Enter/`e` opens in the built-in editor (Ctrl+S saves, Esc saves and closes).
+  (The work list has no tab any more — it lives on each session's row and the Claw card; keep it with `bearclaw todo`.)
 - **Reminders** — notes with an optional link and due time (due ones on top). When one falls due the tab's name
   shimmers until the user opens it. `n` adds (type `text @ when`, e.g. `Call bank @ tomorrow 9:00`), `x` done, `s` snooze
   (1 +1h · 2 +3h · 3 tomorrow 9:00), `d` deletes, Enter opens its link. You schedule them with `bearclaw remind …`.
+- **Analysis** — scheduled analyses (over `jobs`) with their last report, due/finished ones on top. A finished run makes the
+  tab's name shimmer until the user opens it. Enter reads the report, `r` runs one now, `p` pause/resume, `n` opens the config
+  to add one, `g` jumps to a live session. You schedule them under `jobs` in the config and run/pause with `bearclaw jobs …`.
 - **QA** — QA sessions: a new session presents someone's work to the user by voice, slide by slide,
   and they interrupt it with spoken questions it answers from the real code. It runs in the web app:
   Enter opens one in the browser, `n` opens the web app to start a new one, `s` shows the presenter.

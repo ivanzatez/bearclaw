@@ -109,6 +109,7 @@ const HARNESSES_ROUTE = /^\/api\/hosts\/([^/]+)\/harnesses$/;
 const NOTE_SAVE_LIMIT = 6 * 1024 * 1024;
 const TODO_ROUTE = /^\/api\/hosts\/([^/]+)\/todo$/;
 const REMINDERS_ROUTE = /^\/api\/hosts\/([^/]+)\/reminders$/;
+const ANALYSIS_ROUTE = /^\/api\/hosts\/([^/]+)\/analysis$/;
 const TASKS_ROUTE = /^\/api\/hosts\/([^/]+)\/tasks$/;
 /** A todo line or a reminder's text, as the CLI takes it. */
 const TODO_TEXT_MAX = 300;
@@ -845,6 +846,12 @@ export function createApi({
       return forHost({ req, url, host: decodeURIComponent(rm[1]), local: () => localReminders(req) });
     }
 
+    const an = ANALYSIS_ROUTE.exec(url.pathname);
+    if (an) {
+      if (req.method !== 'GET' && req.method !== 'POST') throw new HttpError('method not allowed', 405);
+      return forHost({ req, url, host: decodeURIComponent(an[1]), local: () => localAnalysis(req) });
+    }
+
     const tk = TASKS_ROUTE.exec(url.pathname);
     if (tk) {
       if (req.method !== 'GET') throw new HttpError('method not allowed', 405);
@@ -1366,6 +1373,19 @@ export function createApi({
     } catch (err) {
       if (err instanceof HttpError) throw err;
       throw cliFailure(err, 'reminders');
+    }
+  }
+
+  async function localAnalysis(req) {
+    if (typeof cli?.analysis !== 'function') throw new HttpError('analyses are not available on this server', 501);
+    try {
+      if (req.method === 'GET') return { status: 200, body: { host: config.self, ...(await cli.analysis()) } };
+      const body = (await readJsonBody(req)) ?? {};
+      if (body.op === 'ack') return { status: 200, body: { host: config.self, ...(await cli.analysisAck()) } };
+      throw new HttpError('op must be ack', 400);
+    } catch (err) {
+      if (err instanceof HttpError) throw err;
+      throw cliFailure(err, 'analysis');
     }
   }
 

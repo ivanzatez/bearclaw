@@ -848,6 +848,25 @@ export type RemindEdit =
   | { op: 'done' | 'rm'; id: number }
   | { op: 'ack' }
 
+/** GET/POST /api/hosts/:host/analysis — `bearclaw analysis list --json`: scheduled analyses (over jobs). */
+export interface Analysis {
+  name: string
+  schedule: string
+  scheduleText: string
+  enabled: boolean
+  dir: string
+  nextRun: number | null
+  last: { id: string; outcome: string; startedAt: number } | null
+  report: { runId: string; text: string | null; at: number | null } | null
+  unread: boolean
+  live: number
+}
+export interface AnalysisResponse {
+  host: string
+  analyses: Analysis[]
+  unread: number
+}
+
 /** GET /api/hosts/:host/tasks — `bearclaw tasks --json`: your open Productive tasks, board order. */
 export interface ProductiveTask {
   id: string

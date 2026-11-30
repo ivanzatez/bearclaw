@@ -1,5 +1,6 @@
 //! Command-line rendering of the core: one module per command family.
 
+pub mod analysis;
 pub mod brain;
 pub mod brief;
 pub mod claw;

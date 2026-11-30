@@ -54,6 +54,7 @@ import type {
   TodoResponse,
   RemindEdit,
   RemindersResponse,
+  AnalysisResponse,
   UploadResponse,
   PrSpawnResponse,
   PrWorktree,
@@ -312,6 +313,8 @@ export const api = {
   editTodo: (host: string, edit: TodoEdit, o: Opts = {}) => request<TodoResponse>(`${hostPath(host)}/todo`, { ...o, method: 'POST', body: edit }),
   reminders: (host: string, o: Opts = {}) => request<RemindersResponse>(`${hostPath(host)}/reminders`, o),
   editReminders: (host: string, edit: RemindEdit, o: Opts = {}) => request<RemindersResponse>(`${hostPath(host)}/reminders`, { ...o, method: 'POST', body: edit }),
+  analysis: (host: string, o: Opts = {}) => request<AnalysisResponse>(`${hostPath(host)}/analysis`, o),
+  ackAnalysis: (host: string, o: Opts = {}) => request<AnalysisResponse>(`${hostPath(host)}/analysis`, { ...o, method: 'POST', body: { op: 'ack' } }),
   tasks: (host: string, o: Opts = {}) => request<TasksResponse>(`${hostPath(host)}/tasks`, o),
 
   /** Session stacks on `host` (404 / 501 on servers that predate stacks — see lib/stacks.ts `stacksMissing`). */

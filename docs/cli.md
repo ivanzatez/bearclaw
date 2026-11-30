@@ -284,12 +284,14 @@ button at the right end of the tab bar, on any tab — reloads now):
 | Claw | a chat with **Claw**, an operator Claude session (tmux `claw`, started on first visit in `${XDG_STATE_HOME:-~/.local/state}/bearclaw/claw`, or `$BEARCLAW_CLAW_DIR`) that runs bearclaw for you — "what's everyone doing", "fill in the todo and sticky notes", "tell work-2 to rerun the tests". Its brief is the workspace's `CLAUDE.md` (rewritten on every start; your additions go in `CLAUDE.local.md`), and `.claude/settings.json` lets it run `bearclaw`, `jq` and `date` without prompts. It starts with the configured `claude` command minus `ANTHROPIC_MODEL`, so it runs on Claude Code's own default model even when your shell pins one for work sessions. It asks before sending to or starting sessions. Every key goes to it; Ctrl+L (or a tap on its header) goes back to Sessions. Its session is left out of the Sessions list |
 | PRs | a kanban of the PRs that need you — **from [tb-pr](https://github.com/productiveio/cli-toolbox) when it is installed** (`tb-pr list --json`, so its rules exactly: direct review requests only, an approval takes a PR off your list until someone asks again; `prs.tbPr` names the binary), else from `bearclaw prs`. Lanes **Draft · In review · Ready to merge · Waiting on me · Mentions** (empty ones shown); cards show checks, ✎ when a reviewer asks for changes, title, `repo#N`, `[P-<task>]`, size, age and comments, the border coloured by how long it has waited (green fresh, yellow warming/stale, red rotting or worse; the selected card's border is thick) · ←/→ `h`/`l` lane · ↑/↓ `j`/`k` card · Enter/`o` open · `t` open the Productive task (`productive.appUrl` + `productive.orgSlug`, else the org id) · `c` copy the URL · `R` code review in a new session, in the background: a Claude session named `review-<repo>-<N>` (its tmux session too, `-2`… when that name is taken), started without asking in the directory `c` on Sessions offers (the first spawn dir) while you stay on the board; its first prompt names the PR (`owner/repo#N "title": <url>.`) and then `prs.reviewPrompt`. The card's bottom edge shows it — starting, `⧉ review · <status>` once it is in the session list (matched by that name), or why it failed — and a running one is not started twice · `g` (or a click on that edge) opens the review session on Sessions · a click on a card selects it · `m` a menu of these actions on the selected card (↑/↓ and Enter, or the item's key; Esc or a click closes) · `D` show/hide drafts asking for your review (hidden by default, counted in the lane title) · `A` show/hide "Waiting on author" (hidden by default) · on a narrow pane the lanes page, `‹`/`›` marking more. While the tab is on screen the board refreshes on its own each minute, and opening a PR (Enter/`o`) starts a short burst of real `tb-pr refresh`es, so a PR merged or closed out in the browser drops off within a minute without pressing `r` |
 | Memory | the brain's notes, newest first · `/` filter (every word must match) · Enter/`e` edit · `n` new note (asks for a title) · `x` delete (asks `y`) · Esc clears the filter, then leaves |
-| Notepad | your own notes (`.md` and `.txt`) in `notes.root` (default `~/notes`) · same keys as Memory; a title ending in `.txt` makes a plain-text note |
 | Settings | one page: config file, web server (and whether it answers), brain folder and hook, Productive org and token, spawn dirs, repos, PR scope · `e` edits the config, re-read on return |
-| Todo | one-line work items (`bearclaw todo`): ● in progress (with its session ⧉ and a Productive task ↗ when it has them), ○ open, ✓ done in the last 3 days · Enter opens the task in the browser, or goes to the session · `g` go to the session · `n` add · `x` done / reopen · `c` start a Claude session on the item (it claims it) · `d` delete (asks `y`). Re-read whenever a session writes it |
 | Reminders | reminders (`bearclaw remind`): ● due, ○ upcoming, · no date, ✓ done · due ones on top. A due reminder makes this tab's name shimmer (and fires a notification) until you open the tab · `n` add (`text @ when`, e.g. `Call bank @ tomorrow 9:00`) · `x` done / reopen · `s` snooze (`1` +1h · `2` +3h · `3` tomorrow 9:00) · `d` delete (asks `y`) · Enter opens its link. Re-read whenever it is written |
-| Usage | `bearclaw usage` as gauges (session, weekly, per model), reset times, extra usage |
+| Analysis | scheduled analyses (a view over `bearclaw jobs`): ● unread report, ○ scheduled, · paused · due/finished ones on top. When a run finishes its report is captured and this tab's name shimmers until you open it · Enter reads the report in a pager · `r` run now · `p` pause/resume · `n` opens the config to add one · `g` goes to a live session. Re-read every couple of seconds |
 | Tasks | your open [Productive](https://productive.io) tasks — only those assigned to you right now (each task's assignee is checked: the API's assignee filter lags) — grouped by workflow status in board order (`g` switches to grouping by project), due date first within a group (overdue red) · Enter (or `o`) opens the task in Productive in the browser |
+
+The **Todo**, **Notepad** and **Usage** tabs were removed: the todo's role moved to Reminders (and it still
+shows on each session's row and the Claw card — keep it with `bearclaw todo`), your own notes stay reachable
+through the notes explorer and `notes.root`, and the subscription gauges (`bearclaw usage`) now live on the Claw card.
 
 The Tasks tab reads `productive.organizationId` (required — `bearclaw config set productive.organizationId '"<id>"'`),
 `productive.tokenEnv` (the env var holding your API token, default `PRODUCTIVE_AUTH_TOKEN`; on
@@ -526,6 +528,26 @@ change locked; the web server only reads it). Not tied to a session.
 | `bearclaw remind ack` | acknowledge everything due now (stop the ping); the reminders stay |
 
 The `--json` shape is `{ version, nextId, items: [{ id, text, link?, dueMs?, done, ackedMs?, createdMs, updatedMs }] }` (`dueMs`/`ackedMs` epoch ms, UTC; absent `dueMs` means no time).
+
+## Analyses
+
+Scheduled analyses are [jobs](#jobs) presented for the dashboard's **Analysis** tab. A job's run
+spawns an agent session; once that session finishes its turn, `jobs tick` captures its **last
+assistant message** as the run's report (stored in the job state, so it outlives the session's
+`keep`) — that is what you read in the tab. When a run has a report you haven't seen, the Analysis
+tab shimmers until you open it. You **schedule, run and pause** analyses with `bearclaw jobs`
+(a job under `jobs` in the config); these commands are the presentation layer on top.
+
+The "seen" marker (the latest reported run id you have looked at, per analysis) is
+`$BEARCLAW_ANALYSIS_SEEN_FILE`, else `${XDG_STATE_HOME:-~/.local/state}/bearclaw/analysis-seen.json`
+(locked; the dashboard and the web server both write it) — kept apart from the job state.
+
+| command | does |
+| --- | --- |
+| `bearclaw analysis` / `analysis list [--json]` | the analyses with their schedule, last/next run, last report and unread state (● unread, ○ scheduled, · paused) |
+| `bearclaw analysis ack` | mark every analysis seen — stop the Analysis tab shimmering |
+
+The `--json` shape is `{ analyses: [{ name, schedule, scheduleText, enabled, dir, nextRun, last: { id, outcome, startedAt } | null, report: { runId, text, at } | null, unread, live }], unread }`.
 
 ## Pull requests
 

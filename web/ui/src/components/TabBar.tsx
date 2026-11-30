@@ -3,6 +3,7 @@ import { useLocation } from 'wouter'
 
 import { useBearclaw } from '@/hooks/useBearclaw'
 import { useRemindersPing } from '@/hooks/useRemindersPing'
+import { useAnalysisPing } from '@/hooks/useAnalysisPing'
 import { statusSummary } from '@/lib/sessions'
 import { TABS, activeTab } from '@/lib/tabs'
 import { cn } from '@/lib/utils'
@@ -18,6 +19,7 @@ export function TabBar() {
   const waiting = statusSummary(bearclaw).waiting
   const current = activeTab(location)
   const remindersPing = useRemindersPing()
+  const analysisPing = useAnalysisPing()
   const rowRef = useRef<HTMLElement>(null)
 
   useEffect(() => {
@@ -27,7 +29,7 @@ export function TabBar() {
   return (
     <nav ref={rowRef} aria-label="Tabs" className="no-scrollbar -mx-3 flex gap-0.5 overflow-x-auto px-3 pb-1.5 font-mono text-[0.875rem] leading-6">
       {TABS.map((t) => {
-        const shimmer = t.id === 'reminders' && remindersPing && t.id !== current
+        const shimmer = t.id !== current && ((t.id === 'reminders' && remindersPing) || (t.id === 'analysis' && analysisPing))
         return (
           <a
             key={t.id}

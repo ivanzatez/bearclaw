@@ -302,6 +302,66 @@ fn last_usage(text: &str) -> Option<(u64, Option<String>)> {
     None
 }
 
+/// The text of the last main-thread assistant message in a transcript (its text blocks joined),
+/// reading only the tail. Used to capture a finished analysis run's report. `None` when there is
+/// no assistant text (still a tool turn, or an empty/odd transcript).
+pub fn last_assistant_text(path: &Path) -> Option<String> {
+    let mut file = File::open(path).ok()?;
+    let size = file.metadata().ok()?.len();
+    for tail in TAILS {
+        let start = size.saturating_sub(tail);
+        file.seek(SeekFrom::Start(start)).ok()?;
+        let mut buf = Vec::with_capacity((size - start) as usize);
+        file.by_ref()
+            .take(size - start)
+            .read_to_end(&mut buf)
+            .ok()?;
+        let mut text = String::from_utf8_lossy(&buf);
+        if start > 0 {
+            // The first line is almost certainly cut in half.
+            let cut = text.find('\n').map_or(text.len(), |i| i + 1);
+            text = text[cut..].to_string().into();
+        }
+        if let Some(found) = last_assistant_text_in(&text) {
+            return Some(found);
+        }
+        if start == 0 {
+            break;
+        }
+    }
+    None
+}
+
+fn last_assistant_text_in(text: &str) -> Option<String> {
+    for line in text.lines().rev() {
+        if !line.contains("\"assistant\"") {
+            continue;
+        }
+        let Ok(v) = serde_json::from_str::<serde_json::Value>(line) else {
+            continue;
+        };
+        if v["type"] != "assistant" || v["isSidechain"] == true || v["isApiErrorMessage"] == true {
+            continue;
+        }
+        let joined = match &v["message"]["content"] {
+            serde_json::Value::String(s) => s.trim().to_string(),
+            serde_json::Value::Array(blocks) => blocks
+                .iter()
+                .filter(|b| b["type"] == "text")
+                .filter_map(|b| b["text"].as_str())
+                .collect::<Vec<_>>()
+                .join("\n")
+                .trim()
+                .to_string(),
+            _ => String::new(),
+        };
+        if !joined.is_empty() {
+            return Some(joined);
+        }
+    }
+    None
+}
+
 fn window_for(model: Option<&str>, used: u64, cwd: Option<&str>, hints: &Hints) -> u64 {
     let model = model.unwrap_or("").to_lowercase();
     if model.ends_with("[1m]")

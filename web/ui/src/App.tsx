@@ -26,10 +26,10 @@ import { NotesScreen } from '@/screens/NotesScreen'
 import { OperatorScreen } from '@/screens/OperatorScreen'
 import { PrsScreen } from '@/screens/PrsScreen'
 import { RemindersScreen } from '@/screens/RemindersScreen'
+import { AnalysisScreen } from '@/screens/AnalysisScreen'
 import { SessionScreen } from '@/screens/SessionScreen'
 import { SettingsScreen } from '@/screens/SettingsScreen'
 import { TasksScreen } from '@/screens/TasksScreen'
-import { TodoScreen } from '@/screens/TodoScreen'
 import { UsageScreen } from '@/screens/UsageScreen'
 import { QaScreen } from '@/screens/QaScreen'
 import { VideosScreen } from '@/screens/VideosScreen'
@@ -71,22 +71,17 @@ export default function App() {
                   <Route path="/claw">
                     <ClawScreen />
                   </Route>
-                  <Route path="/todo">
-                    <TodoScreen />
-                  </Route>
                   <Route path="/reminders">
                     <RemindersScreen />
+                  </Route>
+                  <Route path="/analysis">
+                    <AnalysisScreen />
                   </Route>
                   <Route path="/tasks">
                     <TasksScreen />
                   </Route>
                   <Route path={/^\/memory(?:\/.*)?$/}>
                     <NotesBookContext.Provider value="brain">
-                      <NotesScreen />
-                    </NotesBookContext.Provider>
-                  </Route>
-                  <Route path={/^\/notepad(?:\/.*)?$/}>
-                    <NotesBookContext.Provider value="notepad">
                       <NotesScreen />
                     </NotesBookContext.Provider>
                   </Route>

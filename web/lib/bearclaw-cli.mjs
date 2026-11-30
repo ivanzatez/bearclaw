@@ -444,6 +444,19 @@ export function createBearclawCli({ run, bin = 'bearclaw', timeoutMs = 8000 } = 
     return out.trim();
   }
 
+  /** The scheduled analyses with their last report + unread: `bearclaw --local analysis list --json`. */
+  const analysis = ({ timeoutMs: t = 30 * 1000 } = {}) => jsonCommand(['--local', 'analysis', 'list', '--json'], 'bearclaw analysis', t);
+
+  /** Mark every analysis seen (stop the tab shimmering): `bearclaw --local analysis ack`; resolves the list after. */
+  async function analysisAck({ timeoutMs: t = 10 * 1000 } = {}) {
+    try {
+      await run(bin, ['--local', 'analysis', 'ack'], { timeout: t, env: { ...process.env, NO_COLOR: '1' } });
+    } catch (err) {
+      throw wrap(err, 'bearclaw analysis ack', t);
+    }
+    return analysis();
+  }
+
   // `--flag=value` everywhere: a value starting with "-" must not read as a flag.
   const stackList = () => stack(['list']);
   const stackShow = (id) => stack(['show', id]);
@@ -541,6 +554,8 @@ export function createBearclawCli({ run, bin = 'bearclaw', timeoutMs = 8000 } = 
     todoEdit,
     reminders,
     remindEdit,
+    analysis,
+    analysisAck,
     nameAll,
     nameOne,
     rename,

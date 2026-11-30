@@ -487,7 +487,7 @@ Session stacks) and the server only shells out to `bearclaw --local stack … --
 
 ## UI (`ui/`, React)
 
-On the phone every top-level screen starts with the terminal dashboard's tab row: Sessions `#/`, Claw `#/claw` (Claw's chat under its character card), PRs `#/prs`, Tasks `#/tasks`, Todo `#/todo`, Reminders `#/reminders` (its label shimmers while a reminder is due), Memory `#/memory[/…]` (the brain), Notepad `#/notepad[/…]`, Settings `#/settings`. Usage (`#/usage`) is not a tab there: the Claw card shows it. The default palette is Claw, the dashboard's look (monospace, its colours).
+On the phone every top-level screen starts with the terminal dashboard's tab row: Sessions `#/`, Claw `#/claw` (Claw's chat under its character card), PRs `#/prs`, Tasks `#/tasks`, Reminders `#/reminders` (its label shimmers while a reminder is due), Analysis `#/analysis` (its label shimmers while a scheduled analysis has an unread report), Memory `#/memory[/…]` (the brain), Settings `#/settings`. Usage (`#/usage`) is not a tab there (the Claw card shows it); the Todo and Notepad tabs and their routes were removed (the todo data stays — the Claw card and `bearclaw todo` still use it — and notes stay in the notes explorer). The default palette is Claw, the dashboard's look (monospace, its colours).
 
 The list and session detail (Chat | Term, composer with quick replies, key chips and autocomplete — `/skill` at the start or mid-sentence in Claude sessions, `@file` for the cwd's `.md` / `.plain` files, `brain:note`; ↑↓, Tab/Enter, Esc), plus a host filter, the notes explorer (`#/notes`), a Settings screen (`#/settings`: text
 size for the whole UI, theme (colour palette: Default / Earth / Dusk, `bearclaw.palette`), light/dark mode, terminal text,

@@ -4,10 +4,10 @@ use clap::{CommandFactory, Parser, Subcommand};
 use colored::Colorize;
 
 use bearclaw::cli::{
-    brain as brain_cmd, brief as brief_cmd, claw as claw_cmd, commands, config_cmd, group,
-    hosts as host_cmds, init, jobs as jobs_cmd, mcp, prs as prs_cmd, reminders as remind_cmd,
-    repos as repos_cmd, restore, skill, stack as stack_cmds, tasks as tasks_cmd, tmux as tmux_cmds,
-    todo as todo_cmd, usage as usage_cmd, web,
+    analysis as analysis_cmd, brain as brain_cmd, brief as brief_cmd, claw as claw_cmd, commands,
+    config_cmd, group, hosts as host_cmds, init, jobs as jobs_cmd, mcp, prs as prs_cmd,
+    reminders as remind_cmd, repos as repos_cmd, restore, skill, stack as stack_cmds,
+    tasks as tasks_cmd, tmux as tmux_cmds, todo as todo_cmd, usage as usage_cmd, web,
 };
 use bearclaw::core::config;
 use bearclaw::core::discovery::Backend;
@@ -508,6 +508,12 @@ enum Commands {
     Remind {
         #[command(subcommand)]
         action: Option<remind_cmd::RemindAction>,
+    },
+
+    /// Scheduled analyses (a view over `jobs`) with their last report: list, or ack (mark seen)
+    Analysis {
+        #[command(subcommand)]
+        action: Option<analysis_cmd::AnalysisAction>,
     },
 
     /// Claw, the operator session behind the dashboard's Claw tab: find or start it, its workspace
@@ -1015,6 +1021,7 @@ fn placement(c: &Commands) -> Placement {
         | Commands::Sticky { .. }
         // Local state file, like the todo; the web server reaches it with `--local`.
         | Commands::Remind { .. }
+        | Commands::Analysis { .. }
         | Commands::Probe => Placement::Here,
         _ => Placement::Dispatch(Scope::SelfHost),
     }
@@ -1549,6 +1556,7 @@ set one with: bearclaw config set hosts.{h}.ssh <alias>"
         Commands::Todo { action } => todo_cmd::run_todo(action)?,
         Commands::Sticky { action } => todo_cmd::run_sticky(action)?,
         Commands::Remind { action } => remind_cmd::run_remind(action)?,
+        Commands::Analysis { action } => analysis_cmd::run(action)?,
         Commands::Mcp {
             http,
             bind,

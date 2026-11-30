@@ -691,6 +691,34 @@ test('reminders route goes through the CLI and checks what it is given', async (
   ]);
 });
 
+test('analysis route lists through the CLI and acks', async (t) => {
+  const host = fakeHost('solo', []);
+  const body = { analyses: [{ name: 'report-health', unread: true, report: { text: 'ok' } }], unread: 1 };
+  host.cli.analysis = async () => body;
+  host.cli.analysisAck = async () => (host.calls.push(['analysisAck']), { ...body, analyses: [{ ...body.analyses[0], unread: false }], unread: 0 });
+  const config = normalizeConfig({ self: 'solo' }, { env: {}, home: '/home/tester' });
+  const server = createHttpServer({ handleApi: createApi({ config, ...host, warmBearclaw: false }), uiDir: null });
+  const base = await listen(server);
+  t.after(() => server.close());
+  assert.equal((await get(`${base}/api/hosts/solo/analysis`)).body.unread, 1);
+  assert.equal((await post(`${base}/api/hosts/solo/analysis`, { op: 'ack' })).body.unread, 0);
+  assert.equal((await post(`${base}/api/hosts/solo/analysis`, { op: 'nope' })).status, 400);
+  assert.deepEqual(host.calls.filter((c) => c[0] === 'analysisAck'), [['analysisAck']]);
+});
+
+test('the CLI wrapper for analysis runs --local analysis commands', async () => {
+  const calls = [];
+  const run = async (_bin, args) => (calls.push(args), { stdout: '{"analyses":[],"unread":0}', stderr: '' });
+  const cli = createBearclawCli({ run, bin: '/x/bearclaw' });
+  await cli.analysis();
+  await cli.analysisAck();
+  assert.deepEqual(calls, [
+    ['--local', 'analysis', 'list', '--json'],
+    ['--local', 'analysis', 'ack'],
+    ['--local', 'analysis', 'list', '--json'],
+  ]);
+});
+
 test('the CLI wrapper for reminders runs --local remind commands', async () => {
   const calls = [];
   const run = async (_bin, args) => (calls.push(args), { stdout: '{"version":1,"items":[]}', stderr: '' });

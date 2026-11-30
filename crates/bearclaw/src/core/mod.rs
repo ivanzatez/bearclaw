@@ -1,6 +1,7 @@
 //! The reusable core. Nothing in here prints to stdout on its own (dry-run
 //! output aside) — rendering belongs to the UIs.
 
+pub mod analysis;
 pub mod backend;
 pub mod brain;
 pub mod brief;

@@ -15,8 +15,8 @@ sessions are found and driven too.
 
 ## What's in the dashboard
 
-Run `bearclaw` in a terminal. The tabs along the top are **Sessions · Claw · PRs · Tasks · Todo ·
-Usage · Memory · Notepad · Settings**. Switch with Tab / Shift+Tab, Shift+←/→, or a click.
+Run `bearclaw` in a terminal. The tabs along the top are **Sessions · Claw · PRs · Tasks ·
+Reminders · Analysis · Memory · QA · Settings**. Switch with Tab / Shift+Tab, Shift+←/→, or a click.
 
 **Sessions.** Every live session, whether it is working, idle or waiting on you, how full its
 context is, and the sticky note it keeps about its own progress. Enter opens a tmux session
@@ -117,9 +117,9 @@ services and the Keychain are macOS-only; Codex and pi sessions are not discover
 For the phone: `bearclaw web build`, then `bearclaw web serve` on each machine, and open
 `http://<tailscale-ip>:7777`. It looks like the dashboard (the Claw theme: monospace, the same
 colours) and has its tabs along the top: Sessions, Claw (chat with it, under the druid's card),
-PRs (with Review on a card), Tasks, Todo, Memory (the brain) and Notepad (both editable),
-Settings. Usage is on the Claw card. Over HTTPS (`tailscale serve`) and added to the Home Screen, it
-also sends notifications when a session waits on you or finishes. Setting up an always-on workstation from scratch:
+PRs (with Review on a card), Tasks, Reminders, Analysis, Memory (the brain) and Settings. Usage is
+on the Claw card. Over HTTPS (`tailscale serve`) and added to the Home Screen, it also sends
+notifications when a session waits on you, finishes, or a reminder falls due. Setting up an always-on workstation from scratch:
 [docs/setup.md](docs/setup.md).
 
 ## Commands
@@ -146,6 +146,7 @@ bearclaw restore                           # bring sessions back after a reboot
 | pull requests | `prs` · `pr checkout` · `pr spawn` · `pr cleanup-worktrees` |
 | git repos | `repos` · `repos sync` · `repos install-service`: fetch and fast-forward every repo under your code folder, on a timer |
 | scheduled jobs | `jobs` · `jobs show\|run\|enable\|disable` · `jobs install-service`: agent sessions on a cron schedule |
+| analyses | `analysis` · `analysis ack`: the scheduled analyses (over `jobs`) with their last report, for the Analysis tab |
 | hosts and setup | `exec` · `ssh` · `doctor` · `init` · `config` · `install --host <name>` |
 | web | `web serve` · `web build` · `web install-service` |
 | agents | `mcp`: every command above as an MCP tool |

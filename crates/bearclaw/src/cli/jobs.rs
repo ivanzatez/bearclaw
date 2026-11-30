@@ -496,10 +496,87 @@ pub fn tick(quiet: bool) -> Result<()> {
                 }
             }
         }
+        capture_report(j, &mut rows, quiet)?;
         cleanup(j, now, quiet, &mut rows)?;
     }
     if failed > 0 {
         return Err(Error::exit(1, format!("{failed} job(s) failed to start")));
+    }
+    Ok(())
+}
+
+/// How much of a run's report is kept (the last assistant message can be long).
+const REPORT_MAX: usize = 16 * 1024;
+
+fn cap(s: &str, max: usize) -> String {
+    if s.len() <= max {
+        return s.to_string();
+    }
+    let mut end = max;
+    while end > 0 && !s.is_char_boundary(end) {
+        end -= 1;
+    }
+    format!("{}…", &s[..end])
+}
+
+/// For each of `j`'s runs that spawned, has no report yet, and whose first session has gone idle
+/// (the analysis finished its turn), capture that session's last assistant message as the run's
+/// report. Runs before `cleanup`, so a finished analysis is read before its session is closed.
+fn capture_report(j: &Job, rows: &mut Option<Vec<Session>>, quiet: bool) -> Result<()> {
+    let mut st = jobs::load_state(&j.name);
+    let need: Vec<usize> = st
+        .runs
+        .iter()
+        .enumerate()
+        .filter(|(_, r)| {
+            r.outcome == "spawned"
+                && r.report.is_none()
+                && r.sessions.iter().any(|s| s.parent.is_none())
+        })
+        .map(|(i, _)| i)
+        .collect();
+    if need.is_empty() {
+        return Ok(());
+    }
+    let Some(home) = tools::home_dir() else {
+        return Ok(());
+    };
+    let live = rows.get_or_insert_with(discovery::discover).clone();
+    let mut changed = false;
+    for i in need {
+        let Some(first) = st.runs[i]
+            .sessions
+            .iter()
+            .find(|s| s.parent.is_none())
+            .cloned()
+        else {
+            continue;
+        };
+        // The analysis is done only once its session is idle; while it still works, wait.
+        let row = live
+            .iter()
+            .find(|x| x.tmux_session.as_deref() == Some(first.tmux_session.as_str()))
+            .filter(|x| x.status == "idle");
+        let Some(row) = row else { continue };
+        let Some(sid) = row.session_id.as_deref() else {
+            continue;
+        };
+        let Some(path) = crate::core::context::locate_transcript(&home, row.cwd.as_deref(), sid)
+        else {
+            continue;
+        };
+        if let Some(text) = crate::core::context::last_assistant_text(&path) {
+            st.runs[i].report = Some(cap(&text, REPORT_MAX));
+            st.runs[i].report_at = Some(Local::now().timestamp_millis());
+            changed = true;
+            log(
+                quiet,
+                &format!("{}: captured the report for run {}", j.name, st.runs[i].id),
+            );
+        }
+    }
+    if changed {
+        jobs::save_state(&j.name, &st)?;
     }
     Ok(())
 }

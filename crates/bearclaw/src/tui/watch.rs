@@ -43,7 +43,7 @@ use crate::tui::notify::notify;
 use crate::tui::tabs::editor::{Editor, EditorOutcome};
 use crate::tui::tabs::input::{InputResult, LineInput};
 use crate::tui::tabs::session::{DetailOutcome, SessionDetail};
-use crate::tui::tabs::{self, Outcome, Tab, Tabs};
+use crate::tui::tabs::{self, Outcome, Tab, Tabs, View};
 use crate::tui::term::embed::Embedded;
 use crate::tui::term::keys as term_keys;
 use crate::tui::term::{clip, select};
@@ -386,6 +386,8 @@ struct Dash {
     anim_start: Instant,
     /// A reminder is due and unacknowledged: the Reminders tab shimmers and the redraw speeds up.
     reminder_ping: bool,
+    /// An analysis run has an unread report: the Analysis tab shimmers (no notification).
+    analysis_ping: bool,
 }
 
 /// A tmux session drawn inside the dashboard.
@@ -893,6 +895,7 @@ fn run_tui(o: WatchOpts) -> Result<()> {
         spawning: None,
         anim_start: Instant::now(),
         reminder_ping: false,
+        analysis_ping: false,
     };
     // Reminders already notified about this run, by (id, due time), so one firing rings once.
     let mut reminded: std::collections::HashSet<(u64, i64)> = std::collections::HashSet::new();
@@ -995,6 +998,7 @@ fn run_tui(o: WatchOpts) -> Result<()> {
 
         tabs.tick_all();
         dash.reminder_ping = tabs.view(Tab::Reminders).is_some_and(|v| v.ping());
+        dash.analysis_ping = tabs.view(Tab::Analysis).is_some_and(|v| v.ping());
         if let Some(t) = dash.term.as_mut() {
             t.embed.pump();
         }
@@ -1078,7 +1082,7 @@ fn run_tui(o: WatchOpts) -> Result<()> {
             || (tabs.active == Tab::Claw && dash.claw.is_some())
         {
             16
-        } else if dash.reminder_ping {
+        } else if dash.reminder_ping || dash.analysis_ping {
             50
         } else {
             250
@@ -1772,12 +1776,23 @@ fn draw_app(
     let [bar, body] = Layout::vertical([Constraint::Length(1), Constraint::Min(0)]).areas(f.area());
     let waiting = rows.iter().filter(|r| r.is_waiting()).count();
     let badge = (waiting > 0).then(|| format!("⏸{waiting}"));
-    // A pinging reminder shimmers its tab: a highlight swept across the label ~0.9×/second.
-    let ping = dash.reminder_ping.then(|| tabs::Ping {
-        tab: Tab::Reminders,
-        phase: (dash.anim_start.elapsed().as_secs_f32() * 0.9).fract(),
-    });
-    let (line, hits) = tabs::tab_bar(tabs.active, bar.width, badge, ping);
+    // A pinging tab shimmers: a highlight swept across its label ~0.9×/second. Reminders pings when
+    // one falls due, Analysis when a run finishes; either shimmers until the tab is looked at.
+    let phase = (dash.anim_start.elapsed().as_secs_f32() * 0.9).fract();
+    let mut pings = Vec::new();
+    if dash.reminder_ping {
+        pings.push(tabs::Ping {
+            tab: Tab::Reminders,
+            phase,
+        });
+    }
+    if dash.analysis_ping {
+        pings.push(tabs::Ping {
+            tab: Tab::Analysis,
+            phase,
+        });
+    }
+    let (line, hits) = tabs::tab_bar(tabs.active, bar.width, badge, &pings);
     let used = width_of(
         &line
             .spans
@@ -1807,11 +1822,11 @@ fn draw_app(
     if tabs.active == Tab::Claw {
         dash.list_area = Rect::default();
         // Keep the card's PRs/Usage numbers warming while the tab is up (both are stale-guarded).
-        for t in [Tab::Prs, Tab::Usage] {
-            if let Some(v) = tabs.view(t) {
-                v.on_show();
-            }
+        // Usage has no tab any more, so it warms through its card-only source.
+        if let Some(v) = tabs.view(Tab::Prs) {
+            v.on_show();
         }
+        tabs.usage.on_show();
         // A character card beside the terminal on a wide pane; a narrow one keeps all the room.
         let term_body = if body.width >= claw_card::MIN_WIDTH {
             let [card, rest] =
@@ -1823,11 +1838,10 @@ fn draw_app(
                 .is_none_or(|(at, _)| at.elapsed() >= Duration::from_secs(1));
             if stale {
                 let mut stat = tabs::CardStat::default();
-                for t in [Tab::Prs, Tab::Usage] {
-                    if let Some(v) = tabs.view(t) {
-                        v.card_stat(&mut stat);
-                    }
+                if let Some(v) = tabs.view(Tab::Prs) {
+                    v.card_stat(&mut stat);
                 }
+                tabs.usage.card_stat(&mut stat);
                 dash.claw_card = Some((Instant::now(), claw_card::Stats::gather(rows, stat)));
             }
             if let Some((_, stats)) = &dash.claw_card {
@@ -2499,6 +2513,7 @@ mod tests {
             spawning: None,
             anim_start: Instant::now(),
             reminder_ping: false,
+            analysis_ping: false,
         }
     }
 
@@ -2841,7 +2856,7 @@ mod tests {
     #[test]
     fn taps_leave_an_open_terminal() {
         use crossterm::event::{MouseButton, MouseEvent, MouseEventKind};
-        let (_, hits) = tabs::tab_bar(Tab::Sessions, 120, None, None);
+        let (_, hits) = tabs::tab_bar(Tab::Sessions, 120, None, &[]);
         let tap = |column, row| MouseEvent {
             kind: MouseEventKind::Down(MouseButton::Left),
             column,

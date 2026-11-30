@@ -583,6 +583,13 @@ pub struct Run {
     /// The run's first prompt, as it was sent.
     pub prompt_file: Option<String>,
     pub sessions: Vec<RunSession>,
+    /// The report: the last assistant message of the run's first session, captured by `jobs tick`
+    /// once the session finishes (goes idle). Kept here so it outlives the session (`keep`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub report: Option<String>,
+    /// When the report was captured (epoch ms).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub report_at: Option<i64>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]

@@ -1,6 +1,7 @@
 //! The dashboard's tabs: the bar on row 0, the [`View`] every non-Sessions tab implements,
 //! and the pieces they share ([`loader`], [`pager`], [`input`]).
 
+pub mod analysis;
 pub mod editor;
 pub mod input;
 pub mod loader;
@@ -12,7 +13,6 @@ pub mod reminders;
 pub mod session;
 pub mod settings;
 pub mod tasks;
-pub mod todo;
 pub mod usage;
 
 use std::path::PathBuf;
@@ -31,26 +31,22 @@ pub enum Tab {
     Claw,
     Prs,
     Tasks,
-    Todo,
     Reminders,
-    Usage,
+    Analysis,
     Brain,
-    Notes,
     Qa,
     Settings,
 }
 
 impl Tab {
-    pub const ALL: [Tab; 11] = [
+    pub const ALL: [Tab; 9] = [
         Tab::Sessions,
         Tab::Claw,
         Tab::Prs,
         Tab::Tasks,
-        Tab::Todo,
         Tab::Reminders,
-        Tab::Usage,
+        Tab::Analysis,
         Tab::Brain,
-        Tab::Notes,
         Tab::Qa,
         Tab::Settings,
     ];
@@ -61,11 +57,9 @@ impl Tab {
             Tab::Claw => "Claw",
             Tab::Prs => "PRs",
             Tab::Tasks => "Tasks",
-            Tab::Todo => "Todo",
             Tab::Reminders => "Reminders",
-            Tab::Usage => "Usage",
+            Tab::Analysis => "Analysis",
             Tab::Brain => "Memory",
-            Tab::Notes => "Notepad",
             Tab::Qa => "QA",
             Tab::Settings => "Settings",
         }
@@ -77,11 +71,9 @@ impl Tab {
             Tab::Claw => "Cl",
             Tab::Prs => "PR",
             Tab::Tasks => "Ta",
-            Tab::Todo => "To",
             Tab::Reminders => "Re",
-            Tab::Usage => "Us",
+            Tab::Analysis => "An",
             Tab::Brain => "Me",
-            Tab::Notes => "No",
             Tab::Qa => "QA",
             Tab::Settings => "St",
         }
@@ -140,13 +132,13 @@ fn shimmer_spans(text: &str, phase: f32) -> Vec<Span<'static>> {
 }
 
 /// The bar and each tab's `[x0, x1)` columns, for clicks. Full titles when they fit, then
-/// short ones, then only the active tab between `‹ ›` arrows that step to its neighbours. A
+/// short ones, then only the active tab between `‹ ›` arrows that step to its neighbours. Any
 /// `ping`ing tab (not the active one) shimmers.
 pub fn tab_bar(
     active: Tab,
     width: u16,
     badge: Option<String>,
-    ping: Option<Ping>,
+    pings: &[Ping],
 ) -> (Line<'static>, Vec<(Tab, u16, u16)>) {
     let width = width as usize;
     let on = Style::default()
@@ -172,7 +164,7 @@ pub fn tab_bar(
             x += w;
             if t == active {
                 spans.push(Span::styled(s, on));
-            } else if let Some(p) = ping.filter(|p| p.tab == t) {
+            } else if let Some(p) = pings.iter().find(|p| p.tab == t) {
                 spans.extend(shimmer_spans(&s, p.phase));
             } else {
                 spans.push(Span::styled(s, off));
@@ -283,8 +275,9 @@ pub trait View {
     }
     /// Contribute this tab's cached numbers to the Claw character card, when it has any.
     fn card_stat(&self, _s: &mut CardStat) {}
-    /// Whether this tab is pinging for attention right now (a reminder has fallen due): the bar
-    /// shimmers its label until the tab is looked at. Only the Reminders tab says yes.
+    /// Whether this tab is pinging for attention right now (a reminder has fallen due, or an
+    /// analysis run has finished): the bar shimmers its label until the tab is looked at. The
+    /// Reminders and Analysis tabs say yes.
     fn ping(&self) -> bool {
         false
     }
@@ -307,6 +300,9 @@ pub struct Tabs {
     pub active: Tab,
     /// Every tab but Sessions and Claw (the dashboard and a terminal, drawn by the loop).
     views: Vec<(Tab, Box<dyn View>)>,
+    /// Usage has no tab of its own any more (its numbers live on the Claw card). Kept here as a
+    /// card-only source: warmed and ticked like a view, never drawn in the bar.
+    pub usage: usage::UsageView,
 }
 
 impl Default for Tabs {
@@ -324,11 +320,9 @@ impl Tabs {
                     Tab::Sessions | Tab::Claw => return None,
                     Tab::Prs => Box::new(prs::PrsView::new()),
                     Tab::Tasks => Box::new(tasks::TasksView::new()),
-                    Tab::Todo => Box::new(todo::TodoView::new()),
                     Tab::Reminders => Box::new(reminders::RemindersView::new()),
-                    Tab::Usage => Box::new(usage::UsageView::new()),
+                    Tab::Analysis => Box::new(analysis::AnalysisView::new()),
                     Tab::Brain => Box::new(notes::NotesView::brain()),
-                    Tab::Notes => Box::new(notes::NotesView::notepad()),
                     Tab::Qa => Box::new(qa::QaView::new()),
                     Tab::Settings => Box::new(settings::SettingsView::new()),
                 };
@@ -338,6 +332,7 @@ impl Tabs {
         Tabs {
             active: Tab::Sessions,
             views,
+            usage: usage::UsageView::new(),
         }
     }
 
@@ -360,6 +355,7 @@ impl Tabs {
         for (_, v) in &mut self.views {
             v.tick();
         }
+        self.usage.tick();
     }
 
     pub fn live(&mut self, rows: &[crate::core::discovery::Session]) {
@@ -368,6 +364,8 @@ impl Tabs {
             v.live(&ids);
             v.sessions(rows);
         }
+        self.usage.live(&ids);
+        self.usage.sessions(rows);
     }
 
     /// The active view is reading text: tab switching and quitting wait.
@@ -402,7 +400,7 @@ mod tests {
 
     #[test]
     fn tab_bar_degrades_with_width() {
-        let (wide, hits) = tab_bar(Tab::Sessions, 120, None, None);
+        let (wide, hits) = tab_bar(Tab::Sessions, 120, None, &[]);
         let w = text(&wide);
         for t in Tab::ALL {
             assert!(w.contains(t.title()), "{w}");
@@ -410,26 +408,26 @@ mod tests {
         let &(_, x0, x1) = hits.iter().find(|h| h.0 == Tab::Prs).unwrap();
         assert_eq!(hit(&hits, (x0 + x1) / 2), Some(Tab::Prs));
 
-        // The eleven short labels (` Xx ` each) need 44 columns.
-        let (mid, _) = tab_bar(Tab::Prs, 44, None, None);
+        // The nine short labels (` Xx ` each) need 36 columns.
+        let (mid, _) = tab_bar(Tab::Prs, 36, None, &[]);
         let m = text(&mid);
-        assert!(width_of(&m) <= 44, "{m}");
+        assert!(width_of(&m) <= 36, "{m}");
         for t in Tab::ALL {
             assert!(m.contains(t.short()), "{m}");
         }
 
         // A phone: only the active tab, with arrows that step to its neighbours.
-        let (tiny, hits) = tab_bar(Tab::Brain, 14, None, None);
+        let (tiny, hits) = tab_bar(Tab::Brain, 14, None, &[]);
         let s = text(&tiny);
         assert!(width_of(&s) <= 14, "{s}");
         assert!(
             s.contains("‹") && s.contains("Memory") && s.contains("›"),
             "{s}"
         );
-        assert_eq!(hit(&hits, 0), Some(Tab::Usage));
-        assert_eq!(hit(&hits, width_of(&s) as u16 - 1), Some(Tab::Notes));
+        assert_eq!(hit(&hits, 0), Some(Tab::Analysis));
+        assert_eq!(hit(&hits, width_of(&s) as u16 - 1), Some(Tab::Qa));
 
-        let (none, hits) = tab_bar(Tab::Sessions, 0, None, None);
+        let (none, hits) = tab_bar(Tab::Sessions, 0, None, &[]);
         assert_eq!(width_of(&text(&none)), 0);
         assert_eq!(hit(&hits, 0), None);
     }
@@ -464,36 +462,50 @@ mod tests {
 
     #[test]
     fn the_sessions_label_carries_its_badge() {
-        let (l, _) = tab_bar(Tab::Prs, 120, Some("⏸2".into()), None);
+        let (l, _) = tab_bar(Tab::Prs, 120, Some("⏸2".into()), &[]);
         assert!(text(&l).contains("Sessions ⏸2"), "{}", text(&l));
     }
 
     #[test]
-    fn a_pinging_tab_shimmers_unless_it_is_active() {
-        let ping = Some(Ping {
-            tab: Tab::Reminders,
-            phase: 0.5,
-        });
-        // The pinging tab still reads as its name, but drawn as many RGB char-spans, not one grey.
-        let (l, _) = tab_bar(Tab::Sessions, 120, None, ping);
-        assert!(text(&l).contains("Reminders"), "{}", text(&l));
+    fn pinging_tabs_shimmer_unless_active() {
+        let pings = [
+            Ping {
+                tab: Tab::Reminders,
+                phase: 0.5,
+            },
+            Ping {
+                tab: Tab::Analysis,
+                phase: 0.5,
+            },
+        ];
+        // Both pinging tabs read as their names, but drawn as many RGB char-spans, not one grey.
+        let (l, _) = tab_bar(Tab::Sessions, 120, None, &pings);
+        assert!(
+            text(&l).contains("Reminders") && text(&l).contains("Analysis"),
+            "{}",
+            text(&l)
+        );
         let rgb = l
             .spans
             .iter()
             .filter(|s| matches!(s.style.fg, Some(Color::Rgb(..))))
             .count();
         assert!(
-            rgb >= "Reminders".len(),
-            "expected a gradient, got {rgb} rgb spans"
+            rgb >= "Reminders".len() + "Analysis".len(),
+            "expected two gradients, got {rgb} rgb spans"
         );
-        // The active tab never shimmers, even when it is the one pinging.
-        let (active, _) = tab_bar(Tab::Reminders, 120, None, ping);
+        // The active tab never shimmers, even when it is one that is pinging.
+        let (active, _) = tab_bar(Tab::Reminders, 120, None, &pings);
+        let active_rgb = active
+            .spans
+            .iter()
+            .filter(|s| matches!(s.style.fg, Some(Color::Rgb(..))))
+            .count();
+        // Only Analysis shimmers now (Reminders is active): fewer gradient spans than when both do,
+        // but still at least the Analysis label's worth.
         assert!(
-            active
-                .spans
-                .iter()
-                .all(|s| !matches!(s.style.fg, Some(Color::Rgb(..)))),
-            "the active tab should not shimmer"
+            active_rgb >= "Analysis".len() && active_rgb < rgb,
+            "{active_rgb} vs {rgb}"
         );
     }
 }
