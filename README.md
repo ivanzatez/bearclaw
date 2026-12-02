@@ -122,6 +122,11 @@ on the Claw card. Over HTTPS (`tailscale serve`) and added to the Home Screen, i
 notifications when a session waits on you, finishes, or a reminder falls due. Setting up an always-on workstation from scratch:
 [docs/setup.md](docs/setup.md).
 
+Claw defaults to Claude Code. Press **Ctrl+G** in the terminal's Claw tab, or open **Claw agent**
+in the web tab, to pick Claude Code or Codex and a model. Confirm to start a fresh Claw in the same
+workspace. From the CLI, run `bearclaw claw harness codex` to switch or
+`bearclaw claw harness claude` to go back.
+
 ## Commands
 
 Everything the dashboard does is also a command, so scripts, other agents and Claw itself can use

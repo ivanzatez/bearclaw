@@ -54,6 +54,7 @@ pub fn run(action: &ConfigAction) -> Result<()> {
                     },
                     "tmux": crate::core::tools::tmux(),
                     "claude": c.claude.clone().unwrap_or_else(|| "claude".into()),
+                    "claw": crate::core::claw::Preference::from_config(c),
                     "spawnDirs": c.spawn_dirs_for(&c.self_name())
                         .into_iter()
                         .map(|(label, path)| serde_json::json!({"label": label, "path": path}))

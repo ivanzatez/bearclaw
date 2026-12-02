@@ -281,11 +281,11 @@ pub fn discover_checked() -> Result<Vec<Session>, String> {
     let mut out = Vec::new();
 
     let entries = match std::fs::read_dir(&dir) {
-        Ok(e) => e,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(out),
+        Ok(e) => Some(e),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
         Err(e) => return Err(format!("cannot read {}: {e}", dir.display())),
     };
-    for entry in entries.flatten() {
+    for entry in entries.into_iter().flatten().flatten() {
         let path = entry.path();
         if path.extension().and_then(|s| s.to_str()) != Some("json") {
             continue;

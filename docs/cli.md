@@ -340,7 +340,7 @@ button at the right end of the tab bar, on any tab — reloads now):
 
 | tab | keys |
 | --- | --- |
-| Claw | a chat with **Claw**, an operator Claude session (tmux `claw`, started on first visit in `${XDG_STATE_HOME:-~/.local/state}/bearclaw/claw`, or `$BEARCLAW_CLAW_DIR`) that runs bearclaw for you — "what's everyone doing", "fill in the todo and sticky notes", "tell work-2 to rerun the tests". Its brief is the workspace's `CLAUDE.md` (rewritten on every start; your additions go in `CLAUDE.local.md`), and `.claude/settings.json` lets it run `bearclaw`, `jq` and `date` without prompts. It starts with the configured `claude` command minus `ANTHROPIC_MODEL`, so it runs on Claude Code's own default model even when your shell pins one for work sessions. It asks before sending to or starting sessions. Every key goes to it; Ctrl+L (or a tap on its header) goes back to Sessions. Its session is left out of the Sessions list |
+| Claw | the operator session in tmux, with a character card and usage gauges. Ask it what sessions are doing or have it manage your todo and sticky notes. Ctrl+G opens its agent and model picker. Ctrl+L (or a tap on its header) goes back to Sessions. The dashboard keeps Claw out of its Sessions tab. |
 | PRs | a kanban of the PRs that need you — **from [tb-pr](https://github.com/productiveio/cli-toolbox) when it is installed** (`tb-pr list --json`, so its rules exactly: direct review requests only, an approval takes a PR off your list until someone asks again; `prs.tbPr` names the binary), else from `bearclaw prs`. Lanes **Draft · In review · Ready to merge · Waiting on me · Mentions** (empty ones shown); cards show checks, ✎ when a reviewer asks for changes, title, `repo#N`, `[P-<task>]`, size, age and comments, the border coloured by how long it has waited (green fresh, yellow warming/stale, red rotting or worse; the selected card's border is thick) · ←/→ `h`/`l` lane · ↑/↓ `j`/`k` card · Enter/`o` open · `t` open the Productive task (`productive.appUrl` + `productive.orgSlug`, else the org id) · `c` copy the URL · `R` code review in a new session, in the background: a Claude session named `review-<repo>-<N>` (its tmux session too, `-2`… when that name is taken), started without asking in the directory `c` on Sessions offers (the first spawn dir) while you stay on the board; its first prompt names the PR (`owner/repo#N "title": <url>.`) and then `prs.reviewPrompt`. The card's bottom edge shows it — starting, `⧉ review · <status>` once it is in the session list (matched by that name), or why it failed — and a running one is not started twice · `g` (or a click on that edge) opens the review session on Sessions · a click on a card selects it · `m` a menu of these actions on the selected card (↑/↓ and Enter, or the item's key; Esc or a click closes) · `D` show/hide drafts asking for your review (hidden by default, counted in the lane title) · `A` show/hide "Waiting on author" (hidden by default) · on a narrow pane the lanes page, `‹`/`›` marking more. While the tab is on screen the board refreshes on its own each minute, and opening a PR (Enter/`o`) starts a short burst of real `tb-pr refresh`es, so a PR merged or closed out in the browser drops off within a minute without pressing `r` |
 | Memory | the brain's notes, newest first · `/` filter (every word must match) · Enter/`e` edit · `n` new note (asks for a title) · `x` delete (asks `y`) · Esc clears the filter, then leaves |
 | Settings | one page: config file, web server (and whether it answers), brain folder and hook, Productive org and token, spawn dirs, repos, PR scope · `e` edits the config, re-read on return |
@@ -360,13 +360,31 @@ launchd without your shell profile, finds it), and optionally `productive.apiUrl
 `bearclaw tasks [--json]` prints the same list (`{ "tasks": [{ id, number, title, project, status,
 dueDate, updatedAt, url, description, statusCategory }] }`), for the web app's Tasks tab.
 
-The Claw tab's session is `bearclaw claw start [--json]`: it finds Claw's tmux session (`claw`,
-marked as ours) or starts it in its workspace (`bearclaw claw path`, `$BEARCLAW_CLAW_DIR`, else
-`${XDG_STATE_HOME:-~/.local/state}/bearclaw/claw`) and prints it (`{ "session", "dir" }`), for the
-web app's Claw tab.
-
 Run it in a tmux session named `bearclaw` and bind `prefix f` to `switch-client -t bearclaw` to jump back
 after focusing a session (see [setup.md](setup.md#4-tmux)).
+
+### Claw
+
+`bearclaw claw start [--json]` finds Claw's tmux session (`claw`, marked with `@bearclaw_claw`)
+or starts it in its workspace. With `--json` it prints `{ "session", "dir" }`.
+`bearclaw claw path` prints the workspace path, which defaults to
+`${XDG_STATE_HOME:-~/.local/state}/bearclaw/claw` and can be set with `BEARCLAW_CLAW_DIR`.
+
+- `bearclaw claw harness [--json]` prints the saved harness and optional model.
+- `bearclaw claw harness codex [--model <id>]` saves the choice and asks before restarting.
+  Use `bearclaw claw harness claude` to switch back. Omit the model to use the harness default,
+  or pass `-y` to confirm from a script. Restart starts a fresh conversation in the same
+  workspace and only replaces a tmux session marked as Claw.
+- In the terminal dashboard, open **Claw**, press **Ctrl+G**, use **←/→** to choose an agent,
+  and **↑/↓** to move to the model. Press **Enter**, then **y** to restart. In the web dashboard,
+  use **Claw agent** and **Restart Claw**.
+- `bearclaw config set claw.harness codex` sets the harness for the next start. Set `claw.model`
+  to a model ID or `null`. The current tmux session keeps running until it ends or you restart Claw.
+
+Claw writes the same brief to `CLAUDE.md` and `AGENTS.md` on start. Claude Code reads additions
+from `CLAUDE.local.md`, uses the workspace's `.claude/settings.json` permissions, and starts with
+`ANTHROPIC_MODEL` unset. Codex launches with `--dangerously-bypass-approvals-and-sandbox`. The
+CLI's `list --json` includes the operator row so the web dashboard can route messages to it.
 
 ## tmux sessions
 

@@ -226,6 +226,8 @@ pub struct Config {
     /// `harnesses.<codex|pi>.command` — how the other harnesses launch. Raw JSON,
     /// read leniently (see [`Config::harness_command`]).
     pub harnesses: Value,
+    /// Claw’s harness and model, read leniently by core::claw.
+    pub claw: Value,
     pub spawn_dirs: Vec<SpawnDir>,
     pub tui: UiConfig,
     pub naming: NamingConfig,
@@ -553,6 +555,24 @@ pub fn patch(key: &str, value: Value) -> Result<()> {
 }
 
 pub fn patch_at(path: &Path, key: &str, value: Value) -> Result<()> {
+    patch_many_at(path, [(key, value)])
+}
+
+pub(crate) fn patch_many_at<'a>(
+    path: &Path,
+    entries: impl IntoIterator<Item = (&'a str, Value)>,
+) -> Result<()> {
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    let mut lock_path = path.as_os_str().to_owned();
+    lock_path.push(".lock");
+    let lock = std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(lock_path)?;
+    lock.lock()?;
     let loaded = load_from(path);
     if loaded.exists
         && loaded.raw.as_object().is_none_or(|o| o.is_empty())
@@ -567,7 +587,9 @@ pub fn patch_at(path: &Path, key: &str, value: Value) -> Result<()> {
     if !loaded.exists {
         set_path(&mut raw, "version", Value::from(VERSION))?;
     }
-    set_path(&mut raw, key, value)?;
+    for (key, value) in entries {
+        set_path(&mut raw, key, value)?;
+    }
     write_raw(path, &raw)
 }
 

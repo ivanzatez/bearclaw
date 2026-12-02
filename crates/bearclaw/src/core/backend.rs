@@ -173,6 +173,14 @@ fn accept_claude_trust(handle: &str) {
     }
 }
 
+pub(crate) fn accept_workspace_trust(harness: Harness, handle: &str) {
+    match harness {
+        Harness::Codex => accept_codex_trust(handle),
+        Harness::Claude => accept_claude_trust(handle),
+        Harness::Pi => {}
+    }
+}
+
 /// Largest piece of text one `send-keys -l` types. Claude Code takes a burst of more than
 /// ~800 bytes as a paste (collapsed into `[Pasted text]`), and from one write of more than
 /// ~1 KB it keeps only what follows the first 1 KB.
@@ -826,11 +834,7 @@ pub fn spawn_tagged(
                 .args(["send-keys", "-t", &win, "Enter"])
                 .status()?;
             // A first-run folder-trust prompt would otherwise keep the session hidden from `list`.
-            match harness {
-                Harness::Codex => accept_codex_trust(&win),
-                Harness::Claude => accept_claude_trust(&win),
-                Harness::Pi => {}
-            }
+            accept_workspace_trust(harness, &win);
             let desc = if exists {
                 format!("spawned tmux window {win}  (attach: tmux attach -t {session})")
             } else {

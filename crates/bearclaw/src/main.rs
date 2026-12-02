@@ -554,7 +554,7 @@ enum Commands {
         action: Option<delegate_cmd::DelegateAction>,
     },
 
-    /// Claw, the operator session behind the dashboard's Claw tab: find or start it, its workspace
+    /// Claw, the dashboard's operator session: start it, find its workspace, or set its harness
     Claw {
         #[command(subcommand)]
         action: claw_cmd::ClawAction,

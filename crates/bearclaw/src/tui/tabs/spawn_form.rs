@@ -45,6 +45,7 @@ pub struct SpawnForm {
     model_idx: usize,
     dir: String,
     field: usize,
+    edit_dir: bool,
 }
 
 impl SpawnForm {
@@ -52,28 +53,84 @@ impl SpawnForm {
     /// model chosen. Starts on the Directory field so a quick `⏎` (or typing a path) just works.
     pub fn new(title: &str, dir: String) -> Self {
         let harnesses = harness::offered();
-        let want_h = spawn_pref::last_harness();
+        let wanted = spawn_pref::last_harness();
+        let selected = harnesses
+            .iter()
+            .find(|(h, _)| *h == wanted)
+            .unwrap_or(&harnesses[0])
+            .0;
+        let model = spawn_pref::last_model(selected);
+        let mut form = Self::picker(title, dir, true, harnesses, selected, &model);
+        form.field = form.fields().len() - 1;
+        form
+    }
+
+    pub fn for_claw() -> Self {
+        use crate::core::{claw, config};
+        let cfg = config::load_from(&config::path()).config;
+        let preference = claw::Preference::from_config(&cfg);
+        let harnesses = claw::HARNESSES
+            .into_iter()
+            .filter_map(|h| {
+                let info = harness::info_with(h, &cfg, true);
+                (h == Harness::Claude || info.installed || h == preference.harness).then(|| {
+                    (
+                        h,
+                        match h {
+                            Harness::Claude => harness::claude_models(),
+                            _ if info.models.is_empty() => vec![ModelOption {
+                                id: String::new(),
+                                label: "Default".into(),
+                            }],
+                            _ => info.models,
+                        },
+                    )
+                })
+            })
+            .collect();
+        Self::picker(
+            "Claw agent and model",
+            String::new(),
+            false,
+            harnesses,
+            preference.harness,
+            preference.model.as_deref().unwrap_or_default(),
+        )
+    }
+
+    fn picker(
+        title: &str,
+        dir: String,
+        edit_dir: bool,
+        mut harnesses: Vec<(Harness, Vec<ModelOption>)>,
+        wanted: Harness,
+        model: &str,
+    ) -> Self {
         let harness_idx = harnesses
             .iter()
-            .position(|(h, _)| *h == want_h)
+            .position(|(h, _)| *h == wanted)
             .unwrap_or(0);
-        let want_m = spawn_pref::last_model(harnesses[harness_idx].0);
-        let model_idx = harnesses[harness_idx]
-            .1
-            .iter()
-            .position(|m| m.id == want_m.trim())
-            .unwrap_or(0);
-        let mut form = SpawnForm {
-            title: title.to_string(),
+        let models = &mut harnesses[harness_idx].1;
+        let model_idx = if let Some(index) = models.iter().position(|m| m.id == model.trim()) {
+            index
+        } else if !edit_dir && !model.is_empty() {
+            models.push(ModelOption {
+                id: model.into(),
+                label: model.into(),
+            });
+            models.len() - 1
+        } else {
+            0
+        };
+        Self {
+            title: title.into(),
             harnesses,
             harness_idx,
             model_idx,
             dir,
             field: 0,
-        };
-        // Land on the Directory field (the last one) so `c` → `⏎` starts in the default dir.
-        form.field = form.fields().len().saturating_sub(1);
-        form
+            edit_dir,
+        }
     }
 
     fn fields(&self) -> Vec<Field> {
@@ -83,7 +140,9 @@ impl SpawnForm {
             v.push(Field::Harness);
         }
         v.push(Field::Model);
-        v.push(Field::Dir);
+        if self.edit_dir {
+            v.push(Field::Dir);
+        }
         v
     }
 
@@ -167,8 +226,10 @@ impl SpawnForm {
 
     /// Pasted text joins to one line and appends to the directory (the only text field).
     pub fn paste(&mut self, text: &str) {
-        self.dir
-            .push_str(&text.lines().collect::<Vec<_>>().join(" "));
+        if self.edit_dir {
+            self.dir
+                .push_str(&text.lines().collect::<Vec<_>>().join(" "));
+        }
     }
 
     pub fn draw(&self, f: &mut Frame, area: Rect) {
@@ -181,7 +242,11 @@ impl SpawnForm {
             .border_style(Style::default().fg(Color::Yellow))
             .title(format!(" {} ", self.title))
             .title_bottom(Line::styled(
-                " ↑/↓ field · ←/→ agent/model · ⏎ start · esc cancel ",
+                if self.edit_dir {
+                    " ↑/↓ field · ←/→ agent/model · ⏎ start · esc cancel "
+                } else {
+                    " ↑/↓ field · ←/→ agent/model · ⏎ continue · esc cancel "
+                },
                 Style::default().fg(Color::DarkGray),
             ));
         let inner = block.inner(area);

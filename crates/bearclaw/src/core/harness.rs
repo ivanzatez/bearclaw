@@ -37,6 +37,8 @@ pub enum Harness {
     Pi,
 }
 
+pub(crate) const CODEX_BYPASS: &str = "--dangerously-bypass-approvals-and-sandbox";
+
 impl Harness {
     pub const ALL: [Harness; 3] = [Harness::Claude, Harness::Codex, Harness::Pi];
 
@@ -68,7 +70,7 @@ impl Harness {
 
     /// The launch command resolved against `cfg`. Claude: `BEARCLAW_CMD`, then config
     /// `claude`; the others: config `harnesses.<id>.command`; else the bare name.
-    fn command_with(self, cfg: &crate::core::config::Config) -> String {
+    pub(crate) fn command_with(self, cfg: &crate::core::config::Config) -> String {
         let configured = match self {
             Harness::Claude => std::env::var("BEARCLAW_CMD")
                 .ok()
@@ -114,7 +116,7 @@ impl Harness {
     pub fn unattended_command(self) -> String {
         match self {
             Harness::Claude => "claude --dangerously-skip-permissions".into(),
-            Harness::Codex => "codex --dangerously-bypass-approvals-and-sandbox".into(),
+            Harness::Codex => format!("codex {CODEX_BYPASS}"),
             Harness::Pi => "pi".into(),
         }
     }
@@ -376,7 +378,15 @@ pub fn offered() -> Vec<(Harness, Vec<ModelOption>)> {
 }
 
 pub fn info(h: Harness, with_models: bool) -> HarnessInfo {
-    let command = h.command();
+    info_with(h, crate::core::config::get(), with_models)
+}
+
+pub(crate) fn info_with(
+    h: Harness,
+    cfg: &crate::core::config::Config,
+    with_models: bool,
+) -> HarnessInfo {
+    let command = h.command_with(cfg);
     let bin = command.split_whitespace().next().unwrap_or(h.id());
     let installed = if bin.contains('/') {
         crate::core::tools::is_executable(Path::new(&crate::core::tools::expand_tilde(bin)))

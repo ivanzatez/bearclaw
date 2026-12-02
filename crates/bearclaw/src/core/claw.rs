@@ -1,11 +1,13 @@
-//! Claw: one long-lived Claude session (tmux `claw`) that operates bearclaw for you — you talk to
-//! it in the dashboard's Claw tab. Its workspace holds its brief (`CLAUDE.md`) and permission to
-//! run `bearclaw` without prompts; your own additions go in `CLAUDE.local.md`.
+//! Claw, the operator session (tmux `claw`) behind the terminal and web dashboards.
 
 use std::path::{Path, PathBuf};
 
+use crate::core::backend;
+use crate::core::config;
 use crate::core::discovery::Session;
-use crate::error::Result;
+use crate::core::harness::{self, CODEX_BYPASS, Harness};
+use crate::core::tools;
+use crate::error::{Error, Result};
 
 /// Claw's tmux session.
 pub const SESSION: &str = "claw";
@@ -29,10 +31,10 @@ pub fn dir() -> PathBuf {
 /// Claw's brief, rewritten on every start.
 pub const BRIEF: &str = r#"# Claw — the bearclaw operator
 
-<!-- Written by bearclaw on every Claw start. Put your own additions in CLAUDE.local.md. -->
+<!-- Written by bearclaw on every Claw start. Claude Code reads additions in CLAUDE.local.md. -->
 
 You are **Claw**, the operator inside the user's bearclaw dashboard. The user talks to you in its
-Claw tab to run their Claude Code sessions and their work list. Answer in the user's language
+Claw tab to manage their coding sessions and work list. Answer in the user's language
 (usually Croatian, Latin script), short and plain.
 
 You are not a work session: do not set a todo item or a sticky note for yourself, and leave the
@@ -102,6 +104,10 @@ tab works too. On any tab the **⟳ refresh** button (top right) or `r` reloads 
     just gets its tab focused instead.
   - **`d`** — open a session up close (its screen, brief, and a box to send it a message).
   - **`n`** rename a session, **`?`** shows all keys.
+- **Claw** — **Ctrl+G** opens the agent and model picker. Choose Claude Code or Codex with ←/→,
+  move between agent and model with ↑/↓, press Enter, then confirm with **y**. This starts Claw
+  fresh in the same workspace. In the web Claw tab, use **Claw agent**. At a shell,
+  `bearclaw claw harness` shows the saved choice and `bearclaw claw harness codex` switches it.
 - **PRs** — a kanban of the PRs that need the user. ←/→ lane, ↑/↓ card, Enter opens in the browser,
   `t` opens the linked Productive task, `R` starts a code review session on the PR in the
   background (the card then links it; `g` or a click on that link opens it), `m` opens a menu of these actions, `D` shows/hides drafts,
@@ -134,12 +140,52 @@ When the user asks how to do something in bearclaw, answer from this section.
   yes from the user first.
 "#;
 
-/// How Claw starts: the configured launcher, minus a shell-wide `ANTHROPIC_MODEL` — Claw runs
-/// on Claude Code's own default (settings / account), whatever the work sessions are pinned to.
-/// `exec`, so the shell ends with Claude and a Claw that exits reads as ended, not as a bare
-/// shell pretending to be Claw.
-pub fn launcher(base: &str) -> String {
-    format!("exec {}", crate::core::tools::without_model_env(base))
+pub const HARNESSES: [Harness; 2] = [Harness::Claude, Harness::Codex];
+
+#[derive(Debug, Default, PartialEq, Eq, serde::Serialize)]
+pub struct Preference {
+    pub harness: Harness,
+    pub model: Option<String>,
+}
+
+impl Preference {
+    pub fn from_config(cfg: &config::Config) -> Self {
+        let harness = cfg.claw["harness"]
+            .as_str()
+            .and_then(Harness::parse)
+            .filter(|h| HARNESSES.contains(h));
+        let model = cfg.claw["model"]
+            .as_str()
+            .map(str::trim)
+            .filter(|m| !m.is_empty())
+            .map(str::to_owned);
+        Self {
+            harness: harness.unwrap_or_default(),
+            model: if cfg.claw["harness"].is_null() || harness.is_some() {
+                model
+            } else {
+                None
+            },
+        }
+    }
+
+    pub fn load() -> Self {
+        Self::from_config(&config::load_from(&config::path()).config)
+    }
+
+    fn launcher(&self, base: &str) -> String {
+        let mut command = match self.harness {
+            Harness::Claude => tools::without_model_env(base),
+            Harness::Codex if !base.split_whitespace().any(|arg| arg == CODEX_BYPASS) => {
+                format!("{base} {CODEX_BYPASS}")
+            }
+            _ => base.to_owned(),
+        };
+        if let Some(model) = &self.model {
+            command.push_str(&format!(" --model {}", tools::shq(model)));
+        }
+        format!("exec {command}")
+    }
 }
 
 /// The tmux option that marks the `claw` session as ours (a session of yours that happens to be
@@ -165,6 +211,7 @@ fn write_if_changed(path: &Path, text: &str) -> Result<()> {
 pub fn prepare(dir: &Path) -> Result<()> {
     std::fs::create_dir_all(dir.join(".claude"))?;
     write_if_changed(&dir.join("CLAUDE.md"), BRIEF)?;
+    write_if_changed(&dir.join("AGENTS.md"), BRIEF)?;
     write_if_changed(
         &dir.join(".claude/settings.json"),
         &(serde_json::to_string_pretty(&settings())? + "\n"),
@@ -179,62 +226,198 @@ pub fn without_claw(rows: Vec<Session>, dir: &Path) -> Vec<Session> {
 
 /// Claw's own session: it runs in the workspace.
 pub fn is_claw(s: &Session, dir: &Path) -> bool {
-    s.cwd
-        .as_deref()
-        .is_some_and(|c| Path::new(c.trim_end_matches('/')) == dir)
+    s.cwd.as_deref().map(Path::new).is_some_and(|cwd| {
+        cwd == dir
+            || dir.canonicalize().is_ok_and(|workspace| {
+                workspace == cwd || cwd.canonicalize().is_ok_and(|p| p == workspace)
+            })
+    })
 }
 
-/// Prepare Claw's workspace, then reuse its running session or start one. A `claw` session that
-/// isn't ours is left alone.
-pub fn find_or_start() -> std::result::Result<String, String> {
-    use crate::core::backend;
-    use crate::core::harness::Harness;
-    let dir = dir();
-    prepare(&dir).map_err(|e| e.to_string())?;
-    let target = format!("={}:", SESSION);
-    let tmux = |args: &[&str]| {
-        crate::core::tools::tmux_cmd()
-            .args(args)
-            .stderr(std::process::Stdio::null())
-            .output()
-            .ok()
-            .filter(|o| o.status.success())
-            .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
-    };
-    if tmux(&["has-session", "-t", &format!("={}", SESSION)]).is_some() {
-        // Ours: marked, or (started before the mark existed) running in the workspace.
-        let marked = tmux(&["show-options", "-qv", "-t", &target, MARK]).as_deref() == Some("1");
-        let here = tmux(&[
-            "display-message",
-            "-p",
-            "-t",
-            &target,
-            "#{pane_current_path}",
-        ]);
-        if !marked && here.as_deref().map(std::path::Path::new) != Some(dir.as_path()) {
-            return Err(format!(
-                "a tmux session called `{}` exists and isn't Claw — rename it, then r",
-                SESSION
-            ));
-        }
-        tmux(&["set-option", "-t", &target, MARK, "1"]);
-        return Ok(SESSION.to_string());
+/// Serialize find/start and restart across the CLI and both dashboards.
+fn lock_workspace(dir: &Path) -> Result<std::fs::File> {
+    std::fs::create_dir_all(dir)?;
+    let file = std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(dir.join(".launch.lock"))?;
+    file.lock()?;
+    Ok(file)
+}
+
+fn tmux(args: &[&str]) -> Result<String> {
+    let output = tools::tmux_cmd().args(args).output()?;
+    if !output.status.success() {
+        return Err(Error::Other(format!(
+            "tmux: {}",
+            String::from_utf8_lossy(&output.stderr).trim()
+        )));
     }
-    let (_, ts) = backend::spawn_tagged(
-        crate::core::discovery::Backend::Tmux,
-        &dir.display().to_string(),
-        backend::Prompt::None,
-        None,
-        Some(SESSION),
-        false,
-        &launcher(&Harness::Claude.command()),
-        Harness::Claude,
-        None,
-    )
-    .map_err(|e| e.to_string())?;
-    let ts = ts.unwrap_or_else(|| SESSION.to_string());
-    tmux(&["set-option", "-t", &format!("={ts}:"), MARK, "1"]);
-    Ok(ts)
+    Ok(String::from_utf8_lossy(&output.stdout)
+        .trim_end()
+        .to_owned())
+}
+
+struct Running {
+    id: String,
+    marked: bool,
+    cwd: String,
+}
+
+fn running(session: &str) -> Result<Option<Running>> {
+    let target = format!("={session}");
+    let status = tools::tmux_cmd()
+        .args(["has-session", "-t", &target])
+        .stderr(std::process::Stdio::null())
+        .status()?;
+    if !status.success() {
+        return Ok(None);
+    }
+    let info = tmux(&[
+        "display-message",
+        "-p",
+        "-t",
+        &format!("{target}:"),
+        "#{session_id}\t#{pane_current_path}",
+    ])?;
+    let Some((id, cwd)) = info.split_once('\t') else {
+        return Err(Error::Other("tmux did not return Claw's session ID".into()));
+    };
+    let marked = tmux(&["show-options", "-qv", "-t", id, MARK])? == "1";
+    Ok(Some(Running {
+        id: id.into(),
+        marked,
+        cwd: cwd.into(),
+    }))
+}
+
+fn occupied(session: &str) -> Error {
+    Error::Other(format!(
+        "a tmux session called `{session}` exists without Claw's mark"
+    ))
+}
+
+fn start(
+    session: &str,
+    dir: &Path,
+    preference: &Preference,
+    cfg: &config::Config,
+) -> Result<String> {
+    let command = preference.launcher(&preference.harness.command_with(cfg));
+    // new-session fails on a collision. Keep marking in the same tmux command queue, and
+    // send the launcher to the returned pane ID so a reused session name cannot receive it.
+    let pane = tmux(&[
+        "new-session",
+        "-d",
+        "-s",
+        session,
+        "-c",
+        &dir.to_string_lossy(),
+        "-e",
+        backend::SPAWN_SHELL_ENV,
+        "-P",
+        "-F",
+        "#{pane_id}",
+        ";",
+        "set-option",
+        "-t",
+        &format!("={session}:"),
+        MARK,
+        "1",
+    ])?;
+    tmux(&[
+        "send-keys",
+        "-t",
+        &pane,
+        "-l",
+        &command,
+        ";",
+        "send-keys",
+        "-t",
+        &pane,
+        "Enter",
+    ])?;
+    backend::accept_workspace_trust(preference.harness, &pane);
+    if tmux(&["display-message", "-p", "-t", &pane, "#{pane_dead}"])
+        .as_deref()
+        .ok()
+        != Some("0")
+    {
+        return Err(Error::Other(format!(
+            "{} exited while starting Claw",
+            preference.harness.label()
+        )));
+    }
+    Ok(session.into())
+}
+
+/// Whether a marked Claw session has already been started, for reattaching after a switch.
+pub(crate) fn is_running() -> bool {
+    running(SESSION).is_ok_and(|s| s.is_some_and(|s| s.marked))
+}
+
+/// Prepare Claw's workspace, then reuse its running session or start one.
+pub fn find_or_start() -> Result<String> {
+    let dir = dir();
+    let _guard = lock_workspace(&dir)?;
+    prepare(&dir)?;
+    if let Some(running) = running(SESSION)? {
+        if !running.marked {
+            // Adopt legacy Claw sessions on attach, using the same workspace check as discovery.
+            if Path::new(&running.cwd).canonicalize().ok() != Some(dir.canonicalize()?) {
+                return Err(occupied(SESSION));
+            }
+            tmux(&["set-option", "-t", &running.id, MARK, "1"])?;
+        }
+        return Ok(SESSION.into());
+    }
+    let cfg = config::load_from(&config::path()).config;
+    start(SESSION, &dir, &Preference::from_config(&cfg), &cfg)
+}
+
+/// Persist the choice and replace the marked Claw session in its existing workspace.
+pub fn restart_on(harness: Harness, model: Option<String>) -> Result<String> {
+    let dir = dir();
+    restart(SESSION, &dir, &config::path(), harness, model)
+}
+
+fn restart(
+    session: &str,
+    dir: &Path,
+    path: &Path,
+    harness: Harness,
+    model: Option<String>,
+) -> Result<String> {
+    if !HARNESSES.contains(&harness) {
+        return Err(Error::Other("Claw supports claude or codex".into()));
+    }
+    let model = model.map(|m| m.trim().to_owned()).filter(|m| !m.is_empty());
+    let _guard = lock_workspace(dir)?;
+    let running = running(session)?;
+    if running.as_ref().is_some_and(|s| !s.marked) {
+        return Err(occupied(session));
+    }
+    let cfg = config::load_from(path).config;
+    if !harness::info_with(harness, &cfg, false).installed {
+        return Err(Error::Other(format!(
+            "{} launcher was not found",
+            harness.label()
+        )));
+    }
+    prepare(dir)?;
+    let preference = Preference { harness, model };
+    config::patch_many_at(
+        path,
+        [
+            ("claw.harness", serde_json::json!(preference.harness)),
+            ("claw.model", serde_json::json!(preference.model)),
+        ],
+    )?;
+    if let Some(running) = running {
+        tmux(&["kill-session", "-t", &running.id])?;
+    }
+    start(session, dir, &preference, &cfg)
 }
 
 #[cfg(test)]
@@ -247,6 +430,10 @@ mod tests {
         let ws = d.path().join("claw");
         prepare(&ws).unwrap();
         let brief = std::fs::read_to_string(ws.join("CLAUDE.md")).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(ws.join("AGENTS.md")).unwrap(),
+            brief
+        );
         for cmd in [
             "bearclaw todo set --session",
             "bearclaw sticky set --session",
@@ -293,8 +480,51 @@ mod tests {
         // `exec`: when Claude exits, the shell goes with it and the session ends, so the
         // dashboard sees a dead Claw and starts a new one.
         assert_eq!(
-            launcher("claude --dangerously-skip-permissions"),
+            Preference::default().launcher("claude --dangerously-skip-permissions"),
             "exec env -u ANTHROPIC_MODEL claude --dangerously-skip-permissions"
+        );
+    }
+
+    #[test]
+    fn claw_launches_codex_with_its_own_model_and_permissions() {
+        let p = Preference {
+            harness: Harness::Codex,
+            model: Some("example/model".into()),
+        };
+        let expected =
+            "exec codex --dangerously-bypass-approvals-and-sandbox --model 'example/model'";
+        assert_eq!(p.launcher("codex"), expected);
+        assert_eq!(
+            p.launcher("codex --dangerously-bypass-approvals-and-sandbox"),
+            expected
+        );
+    }
+
+    #[test]
+    fn config_defaults_and_bad_claw_settings_leave_other_keys_intact() {
+        let settings = |raw| {
+            let config: config::Config = serde_json::from_value(raw).unwrap();
+            assert_eq!(config.self_name(), "laptop");
+            Preference::from_config(&config)
+        };
+        for claw in [
+            serde_json::Value::Null,
+            serde_json::json!({"harness":"pi","model":"some-pi-model"}),
+            serde_json::json!(42),
+        ] {
+            assert_eq!(
+                settings(serde_json::json!({"self":"laptop","claw":claw})),
+                Preference::default()
+            );
+        }
+        assert_eq!(
+            settings(
+                serde_json::json!({"self":"laptop","claw":{"harness":"codex","model":" example-model "}})
+            ),
+            Preference {
+                harness: Harness::Codex,
+                model: Some("example-model".into())
+            },
         );
     }
 
@@ -305,7 +535,9 @@ mod tests {
             cwd: Some(cwd.into()),
             ..Default::default()
         };
-        let rows = without_claw(vec![at("/tmp/state/claw"), at("/tmp/work")], ws);
+        let mut codex_claw = at("/tmp/state/claw");
+        codex_claw.harness = Harness::Codex;
+        let rows = without_claw(vec![at("/tmp/state/claw"), codex_claw, at("/tmp/work")], ws);
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].cwd.as_deref(), Some("/tmp/work"));
     }

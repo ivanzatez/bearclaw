@@ -32,10 +32,10 @@ use serde::{Deserialize, Serialize};
 
 use crate::cli::commands;
 use crate::cli::render::{ago, width_of};
-use crate::core::backend;
 use crate::core::discovery::{Session, claude_home, discover, enrich_iterm_tabs, is_fixture};
 use crate::core::harness::Harness;
 use crate::core::naming::{GenOpts, NameCache, NameJob, NameMsg, NamePool, NameSource, Purpose};
+use crate::core::{backend, claw};
 use crate::error::{Error, Result};
 use crate::tui::dash::keys::{self, Action, RenameAction};
 use crate::tui::dash::layout::{self as dashlayout, Density, Plan};
@@ -414,6 +414,7 @@ struct Dash {
     claw_starting: Option<Receiver<std::result::Result<String, String>>>,
     /// Why Claw could not start (`r` on its tab retries).
     claw_error: Option<String>,
+    claw_switch: Option<ClawSwitch>,
     /// The Claw character card's stats, rebuilt on a timer so the file reads behind it
     /// (todo, brain) don't run every frame.
     claw_card: Option<(Instant, claw_card::Stats)>,
@@ -426,6 +427,11 @@ struct Dash {
     reminder_ping: bool,
     /// An analysis run has an unread report: the Analysis tab shimmers (no notification).
     analysis_ping: bool,
+}
+
+enum ClawSwitch {
+    Pick(SpawnForm),
+    Confirm(Harness, Option<String>),
 }
 
 /// A tmux session drawn inside the dashboard.
@@ -929,6 +935,7 @@ fn run_tui(o: WatchOpts) -> Result<()> {
         claw: None,
         claw_starting: None,
         claw_error: None,
+        claw_switch: None,
         claw_card: None,
         spawning: None,
         anim_start: Instant::now(),
@@ -1006,6 +1013,15 @@ fn run_tui(o: WatchOpts) -> Result<()> {
         dash.naming = naming.progress();
 
         if last_poll.map(|t| t.elapsed() >= interval).unwrap_or(true) {
+            // A switch made in the CLI or web UI replaces the session under this attachment.
+            if tabs.active == Tab::Claw
+                && dash.claw_starting.is_none()
+                && dash.claw_switch.is_none()
+                && dash.claw.as_mut().is_some_and(|t| !t.embed.alive())
+                && claw::is_running()
+            {
+                dash.claw = None;
+            }
             let (r, mut evs) = tick(&mut state, o.stuck_secs);
             rows = r;
             evs.reverse(); // newest first when prepended
@@ -1049,7 +1065,7 @@ fn run_tui(o: WatchOpts) -> Result<()> {
             && dash.claw_starting.is_none()
             && dash.claw_error.is_none()
         {
-            dash.claw_starting = Some(start_claw());
+            dash.claw_starting = Some(run_claw(claw::find_or_start));
         }
         if let Some(rx) = &dash.claw_starting
             && let Ok(result) = rx.try_recv()
@@ -1207,6 +1223,48 @@ fn run_tui(o: WatchOpts) -> Result<()> {
                 TermInput::None => {}
             }
             continue;
+        }
+        if tabs.active == Tab::Claw {
+            if dash.claw_switch.is_some() {
+                if let Event::Key(k) = ev
+                    && k.kind != KeyEventKind::Release
+                {
+                    if k.modifiers.contains(KeyModifiers::CONTROL) && k.code == KeyCode::Char('c') {
+                        break;
+                    }
+                    match dash.claw_switch.take().unwrap() {
+                        ClawSwitch::Pick(mut form) => match form.key(k) {
+                            SpawnOutcome::None => dash.claw_switch = Some(ClawSwitch::Pick(form)),
+                            SpawnOutcome::Cancel => {}
+                            SpawnOutcome::Quit => break,
+                            SpawnOutcome::Submit { harness, model, .. } => {
+                                dash.claw_switch = Some(ClawSwitch::Confirm(harness, model));
+                            }
+                        },
+                        ClawSwitch::Confirm(harness, model) => match k.code {
+                            KeyCode::Char('y' | 'Y') if k.kind == KeyEventKind::Press => {
+                                dash.claw = None;
+                                dash.claw_error = None;
+                                dash.claw_starting =
+                                    Some(run_claw(move || claw::restart_on(harness, model)));
+                            }
+                            KeyCode::Char('n' | 'N') | KeyCode::Esc => {}
+                            _ => dash.claw_switch = Some(ClawSwitch::Confirm(harness, model)),
+                        },
+                    }
+                }
+                continue;
+            }
+            if let Event::Key(k) = ev
+                && k.kind != KeyEventKind::Release
+                && k.modifiers.contains(KeyModifiers::CONTROL)
+                && k.code == KeyCode::Char('g')
+            {
+                if dash.claw_starting.is_none() {
+                    dash.claw_switch = Some(ClawSwitch::Pick(SpawnForm::for_claw()));
+                }
+                continue;
+            }
         }
         // Claw's terminal is its tab; leaving goes back to Sessions, a dead one restarts.
         if tabs.active == Tab::Claw
@@ -1654,11 +1712,13 @@ fn copy_selection(text: &str, log: &mut Vec<Ev>) {
     log.truncate(EVENT_CAP);
 }
 
-/// Claw's tmux session: prepare its workspace, then reuse the running session or start one.
-fn start_claw() -> Receiver<std::result::Result<String, String>> {
+/// Run a Claw lifecycle operation off the dashboard thread.
+fn run_claw(
+    operation: impl FnOnce() -> Result<String> + Send + 'static,
+) -> Receiver<std::result::Result<String, String>> {
     let (tx, rx) = channel();
     std::thread::spawn(move || {
-        let _ = tx.send(crate::core::claw::find_or_start());
+        let _ = tx.send(operation().map_err(|e| e.to_string()));
     });
     rx
 }
@@ -1933,19 +1993,39 @@ fn draw_app(
         match dash.claw.as_mut() {
             Some(t) => {
                 let header = if t.embed.alive() {
-                    " ✦ Claw · tell it what to do · ctrl+l (or tap here) back to Sessions ".into()
+                    " ✦ Claw · ctrl+g agent/model · ctrl+l back to Sessions ".into()
                 } else {
-                    " ✦ Claw ended — any key starts it again ".into()
+                    " ✦ Claw ended — ctrl+g agent/model · any other key restarts ".into()
                 };
                 dash.term_area = draw_term(f, term_body, t, header);
             }
             None => {
                 let msg = match &dash.claw_error {
-                    Some(e) => format!(" ✦ Claw couldn't start: {e} — r to retry"),
+                    Some(e) => {
+                        format!(" ✦ Claw couldn't start: {e} — r to retry · ctrl+g agent/model")
+                    }
                     None => " ✦ starting Claw…".into(),
                 };
                 f.render_widget(Paragraph::new(msg).wrap(Wrap { trim: false }), term_body);
             }
+        }
+        match &dash.claw_switch {
+            Some(ClawSwitch::Pick(form)) => form.draw(f, term_body),
+            Some(ClawSwitch::Confirm(harness, model)) => {
+                let area = centered_rect(54, 6, term_body);
+                let model = model.as_deref().unwrap_or("Default");
+                f.render_widget(Clear, area);
+                f.render_widget(
+                    Paragraph::new(format!(
+                        "End the current Claw session and start fresh on {} ({model})?\n\ny restart · n/esc cancel",
+                        harness.label()
+                    ))
+                    .wrap(Wrap { trim: false })
+                    .block(Block::bordered().title(" Restart Claw ")),
+                    area,
+                );
+            }
+            None => {}
         }
         return;
     }
@@ -2465,13 +2545,14 @@ fn render_events(f: &mut ratatui::Frame, area: Rect, log: &[Ev], plan: &Plan) {
 }
 
 fn render_help(f: &mut ratatui::Frame) {
-    const BINDS: [(&str, &str); 16] = [
+    const BINDS: [(&str, &str); 17] = [
         ("Tab ⇧Tab", "switch tab (also ⇧← ⇧→, or tap)"),
         ("d →", "open a session: screen, brief, send"),
         ("1-9 0", "jump to that row and focus it"),
         ("⏎ ␣ l o", "open it (tmux: inside here)"),
         ("ctrl+l", "back from an open session"),
         ("c", "start a new session"),
+        ("ctrl+g", "choose Claw’s agent/model (Claw tab)"),
         ("↑↓ jk", "move the selection"),
         ("tap", "select + focus (mouse/touch)"),
         ("n", "rename the selected session"),
@@ -2594,6 +2675,7 @@ mod tests {
             claw: None,
             claw_starting: None,
             claw_error: None,
+            claw_switch: None,
             claw_card: None,
             spawning: None,
             anim_start: Instant::now(),
