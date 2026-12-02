@@ -812,12 +812,18 @@ export interface NotesSearch {
 /** A notes explorer: `notes` (config `web.notes`, read-only) or the dashboard's Brain / Notepad. */
 export type NotesBook = 'notes' | 'brain' | 'notepad'
 
-/** GET/POST /api/claw — Claw's session on this server (null until it shows in the bearclaw). */
+export interface ClawPreference {
+  harness: 'claude' | 'codex'
+  model: string | null
+}
+
+/** GET/POST/PUT /api/claw — Claw's session on this server (null until it shows in the bearclaw). */
 export interface ClawStatus {
   host: string
   dir: string | null
   session: Session | null
   tmuxSession?: string | null
+  preference?: ClawPreference
 }
 
 /** GET/POST /api/hosts/:host/todo — `bearclaw todo list --json`. */

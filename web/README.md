@@ -53,6 +53,10 @@ Resources and todos come from the transcript for free; the summary costs one
 `maxDeltaChars`, `maxCallsPerHour`, `minNewTurns`, `minNewChars`, `maxBriefChars`). Reading and
 editing briefs (`GET`/`PUT …/brief`) and a manual regenerate work with it off.
 
+**Claw** uses the local CLI's `claw.harness` and `claw.model` settings. In the Claw tab,
+open **Claw agent** to select Claude Code or Codex and a model, then confirm **Restart Claw**.
+The new session opens in the existing workspace with a fresh conversation.
+
 **Dormant sessions** (session recovery after a reboot, owned by `bearclaw restore`): the server
 serves `GET /api/hosts/:host/dormant` and `POST …/dormant/restore` / `…/dormant/forget`
 (`{ target }` or `{ all: true }`); the UI lists them per host under the session list (Resume,

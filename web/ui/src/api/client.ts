@@ -46,6 +46,7 @@ import type {
   StackView,
   TranscribeResponse,
   OperatorStatus,
+  ClawPreference,
   ClawStatus,
   NotesBook,
   PushDevice,
@@ -310,6 +311,8 @@ export const api = {
 
   claw: (o: Opts = {}) => request<ClawStatus>('/api/claw', o),
   startClaw: (o: Opts = {}) => request<ClawStatus>('/api/claw', { ...o, method: 'POST', body: {} }),
+  switchClaw: (preference: ClawPreference, o: Opts = {}) =>
+    request<ClawStatus>('/api/claw', { ...o, method: 'PUT', body: { ...preference, confirmed: true } }),
   todo: (host: string, o: Opts = {}) => request<TodoResponse>(`${hostPath(host)}/todo`, o),
   editTodo: (host: string, edit: TodoEdit, o: Opts = {}) => request<TodoResponse>(`${hostPath(host)}/todo`, { ...o, method: 'POST', body: edit }),
   reminders: (host: string, o: Opts = {}) => request<RemindersResponse>(`${hostPath(host)}/reminders`, o),

@@ -2,6 +2,7 @@
 // static UI; tests mount it on an ephemeral port with fake dependencies.
 // Endpoint reference: ARCHITECTURE.md → "HTTP API".
 import path from 'node:path';
+import { realpathSync } from 'node:fs';
 import { Readable } from 'node:stream';
 import { HttpError, readJsonBody } from './http.mjs';
 import { clampLines, findSession, resolveHost, sleep as defaultSleep, validateKey, validateSendText, validateTitle } from './util.mjs';
@@ -15,7 +16,7 @@ import {
 } from './peers.mjs';
 import { createSnapshot } from './snapshot.mjs';
 import { DISABLED_GROUPS } from './grouping.mjs';
-import { DEFAULT_MODELS } from './config.mjs';
+import { DEFAULT_MODELS, MODEL_ID_RE } from './config.mjs';
 import { SESSION_ID_RE } from './briefs.mjs';
 import { editorUrl, editorViewer, withBriefEditor, withSessionEditors } from './editor.mjs';
 import {
@@ -222,8 +223,18 @@ export function createApi({
   // …and Claw's row (`claw: true`: the dashboard's operator, in its workspace), which the UI shows
   // in the Claw tab instead of the session list.
   const clawDir = config.claw?.dir ? path.resolve(config.claw.dir) : null;
-  const isClaw = (s) => Boolean(clawDir && typeof s?.cwd === 'string' && path.resolve(s.cwd) === clawDir);
-  const stampClaw = (host) => (Array.isArray(host?.sessions) && host.sessions.some(isClaw) ? { ...host, sessions: host.sessions.map((s) => (isClaw(s) ? { ...s, claw: true } : s)) } : host);
+  function stampClaw(host) {
+    if (!clawDir || !Array.isArray(host?.sessions) || !host.sessions.length) return host;
+    let canonicalDir;
+    try {
+      canonicalDir = realpathSync(clawDir);
+    } catch {
+      canonicalDir = clawDir; // Claw may not have started yet.
+    }
+    const isClaw = (s) => typeof s?.cwd === 'string' && [clawDir, canonicalDir].includes(path.resolve(s.cwd));
+    if (!host.sessions.some(isClaw)) return host;
+    return { ...host, sessions: host.sessions.map((s) => (isClaw(s) ? { ...s, claw: true } : s)) };
+  }
   // …and marks its voice operator's row (`operator: true`), which the UI keeps out of session lists.
   const stampOperator = (host) => stampClaw(operator ? operator.stamp(host) : host);
 
@@ -1304,22 +1315,48 @@ export function createApi({
   }
 
   async function handleClaw(req) {
-    if (req.method !== 'GET' && req.method !== 'POST') throw new HttpError('method not allowed', 405);
+    if (!['GET', 'POST', 'PUT'].includes(req.method)) throw new HttpError('method not allowed', 405);
     if (typeof cli?.clawStart !== 'function') throw new HttpError('Claw is not available on this server', 501);
     const find = async (force) => {
       const host = stampClaw(await bearclaw.localHost({ force }));
       return host.ok ? (host.sessions.find((s) => s.claw) ?? null) : null;
     };
-    if (req.method === 'GET') return { status: 200, body: { host: config.self, dir: clawDir, session: await find(false) } };
+    const location = { host: config.self, dir: clawDir };
+    if (req.method === 'GET') {
+      const [session, preference] = await Promise.all([
+        find(false),
+        cli.clawHarness?.().catch((err) => {
+          if (!err.missing) throw cliFailure(err, 'claw');
+          return null; // older CLI
+        }),
+      ]);
+      return { status: 200, body: { ...location, session, ...(preference ? { preference } : {}) } };
+    }
+    if (req.method === 'PUT') {
+      if (typeof cli.clawHarness !== 'function') throw new HttpError('Claw switching is not available on this server', 501);
+      const body = await readJsonBody(req);
+      if (body?.confirmed !== true) throw new HttpError('confirm ending the current Claw session', 400);
+      if (!['claude', 'codex'].includes(body.harness)) throw new HttpError('harness must be claude or codex', 400);
+      const model = typeof body.model === 'string' ? body.model.trim() : null;
+      if (body.model != null && (model == null || (model !== '' && !MODEL_ID_RE.test(model)))) throw new HttpError('invalid model id', 400);
+      let preference;
+      try {
+        preference = await cli.clawHarness({ harness: body.harness, model });
+      } catch (err) {
+        throw cliFailure(err, 'claw');
+      }
+      refreshBearclaw();
+      return { status: 200, body: { ...location, session: null, preference } };
+    }
     let started;
     try {
       started = await cli.clawStart();
     } catch (err) {
       throw cliFailure(err, 'claw');
     }
-    // A fresh Claude takes a few seconds to register; the UI polls GET until the row shows.
+    // A fresh session can take a few seconds to appear in discovery.
     refreshBearclaw();
-    return { status: 200, body: { host: config.self, dir: clawDir, session: await find(true), tmuxSession: started.session ?? null } };
+    return { status: 200, body: { ...location, session: await find(true), tmuxSession: started.session ?? null } };
   }
 
   async function localTodo(req) {

@@ -2,16 +2,18 @@ import { useCallback, useState } from 'react'
 import { ChevronDownIcon, ChevronUpIcon, Loader2Icon } from 'lucide-react'
 
 import { ApiError, api } from '@/api/client'
-import type { BearclawResponse, ClawStatus, Session } from '@/api/types'
+import type { BearclawResponse, ClawPreference, ClawStatus, Session } from '@/api/types'
 import { TabBar } from '@/components/TabBar'
 import { Button } from '@/components/ui/button'
 import { useBearclaw } from '@/hooks/useBearclaw'
+import { useHarnesses } from '@/hooks/useHarnesses'
 import { usePersistentState } from '@/hooks/usePersistentState'
 import { usePoller } from '@/hooks/usePoller'
 import { usePrs } from '@/hooks/usePrs'
 import { useSettings } from '@/hooks/useSettings'
 import { useUsage } from '@/hooks/useUsage'
 import { clawStats, type ClawStats } from '@/lib/claw'
+import { harnessLabel, offeredHarnesses } from '@/lib/harness'
 import { SessionScreen } from '@/screens/SessionScreen'
 
 const parseOpen = (v: string) => v !== 'false'
@@ -25,13 +27,18 @@ export function ClawScreen() {
   const { bearclaw, refresh } = useBearclaw()
   const [status, setStatus] = useState<ClawStatus | null>(null)
   const [error, setError] = useState<string | null>(null)
-  const [starting, setStarting] = useState(false)
+  const [actionError, setActionError] = useState<string | null>(null)
+  const [busy, setBusy] = useState(false)
+  const [editing, setEditing] = useState(false)
+  const [previousPid, setPreviousPid] = useState<number | null>(null)
 
-  // The row comes with the bearclaw (stamped `claw`); /api/claw only answers where it lives.
-  const fromList = findClaw(bearclaw)
-  const session = fromList ?? status?.session ?? null
+  // Keep the old pane out of the composer while the restarted session registers.
+  const fromList = findClaw(bearclaw, settings.self)
+  const session = busy ? null : [fromList, status?.session].find((s) => s && s.pid !== previousPid) ?? null
+  const preference = status?.preference
+  const agent = session ? session.harness : preference?.harness
 
-  usePoller(
+  const poll = usePoller(
     async (signal) => {
       try {
         setStatus(await api.claw({ signal }))
@@ -41,27 +48,42 @@ export function ClawScreen() {
         setError(err instanceof ApiError && err.status === 404 ? 'This server predates Claw: update bearclaw and restart its web server.' : (err as Error)?.message || 'could not reach Claw')
       }
     },
-    starting ? 2000 : 10_000,
-    { enabled: !fromList && settings.loaded },
+    session ? 10_000 : 2000,
+    { enabled: !busy && settings.loaded },
   )
 
-  const start = useCallback(async () => {
-    setStarting(true)
-    setError(null)
+  const launch = useCallback(async (next?: ClawPreference) => {
+    setBusy(true)
+    setActionError(null)
     try {
-      setStatus(await api.startClaw())
+      const result = next ? await api.switchClaw(next) : await api.startClaw()
+      if (next) setPreviousPid(session?.pid ?? null)
+      else setPreviousPid(null)
+      setStatus((current) => ({ ...result, preference: result.preference ?? current?.preference }))
+      setEditing(false)
       refresh()
     } catch (err) {
-      setError((err as Error)?.message || 'could not start Claw')
-      setStarting(false)
+      setActionError((err as Error)?.message || 'could not start Claw')
+    } finally {
+      setBusy(false)
+      poll()
     }
-  }, [refresh])
+  }, [poll, refresh, session?.pid])
 
   const chrome = (
     <div className="shrink-0 border-b bg-background pt-safe px-safe">
       <div className="mx-auto w-full max-w-3xl px-3 pt-2.5">
         <TabBar />
         <ClawCard />
+        {preference ? (
+          <div className="pb-2">
+            <Button size="sm" variant="outline" aria-expanded={editing} onClick={() => setEditing(!editing)} disabled={busy}>
+              Claw agent · {harnessLabel(agent)}
+            </Button>
+            {editing ? <ClawPicker key={JSON.stringify(preference)} preference={preference} disabled={busy} onSubmit={(next) => void launch(next)} /> : null}
+          </div>
+        ) : null}
+        {actionError ? <p role="alert" className="pb-2 text-xs text-destructive">{actionError}</p> : null}
       </div>
     </div>
   )
@@ -73,21 +95,61 @@ export function ClawScreen() {
       {chrome}
       <div className="flex flex-1 flex-col items-center justify-center gap-3 px-6 text-center font-mono">
         <p className="text-sm text-muted-foreground">
-          {starting ? 'Claw is starting…' : 'Claw is not running. It is the Claude session that runs bearclaw for you: ask it what everyone is doing, tell it to message a session.'}
+          {busy ? 'Claw is starting…' : 'Claw has no active session.'}
         </p>
         {error ? <p className="text-xs text-destructive">{error}</p> : null}
-        <Button onClick={() => void start()} disabled={starting || !settings.claw}>
-          {starting ? <Loader2Icon className="animate-spin" /> : null} Start Claw
+        <Button onClick={() => void launch()} disabled={busy || !settings.claw}>
+          {busy ? <Loader2Icon className="animate-spin" /> : null} Start Claw
         </Button>
       </div>
     </div>
   )
 }
 
-/** Claw's row in the bearclaw (the server stamps it `claw`), or null. */
-function findClaw(bearclaw: BearclawResponse | null): Session | null {
-  for (const h of bearclaw?.hosts ?? []) for (const s of h.sessions ?? []) if (s.claw) return { ...s, host: s.host ?? h.name }
-  return null
+function ClawPicker({ preference, disabled, onSubmit }: {
+  preference: ClawPreference
+  disabled: boolean
+  onSubmit: (next: ClawPreference) => void
+}) {
+  const { self, models: claudeModels } = useSettings()
+  const offered = offeredHarnesses(useHarnesses(self), claudeModels).filter((h) => h.id === 'claude' || h.id === 'codex')
+  const [harness, setHarness] = useState(preference.harness)
+  const [model, setModel] = useState(preference.model ?? '')
+  const models = offered.find((h) => h.id === harness)?.models ?? []
+  const label = harness === 'codex' ? 'Codex' : 'Claude Code'
+  return (
+    <form className="mt-2 flex flex-wrap items-end gap-2 text-sm" onSubmit={(event) => {
+      event.preventDefault()
+      if (window.confirm(`End the current Claw session and start fresh on ${label}?`)) onSubmit({ harness, model: model || null })
+    }}>
+      <label className="grid gap-1">
+        Agent
+        <select className="h-8 rounded border bg-background px-2" value={harness} disabled={disabled} onChange={(event) => {
+          setHarness(event.target.value === 'codex' ? 'codex' : 'claude')
+          setModel('')
+        }}>
+          <option value="claude">Claude Code</option>
+          {harness === 'codex' || offered.some((h) => h.id === 'codex') ? <option value="codex">Codex</option> : null}
+        </select>
+      </label>
+      <label className="grid gap-1">
+        Model
+        <select className="h-8 rounded border bg-background px-2" value={model} disabled={disabled} onChange={(event) => setModel(event.target.value)}>
+          <option value="">Default</option>
+          {models.filter((m) => m.id).map((m) => <option key={m.id} value={m.id}>{m.label}</option>)}
+          {model && !models.some((m) => m.id === model) ? <option value={model}>{model}</option> : null}
+        </select>
+      </label>
+      <Button size="sm" type="submit" disabled={disabled}>Restart Claw</Button>
+    </form>
+  )
+}
+
+/** Claw's row on the machine this dashboard controls. */
+function findClaw(bearclaw: BearclawResponse | null, self: string | null): Session | null {
+  const host = bearclaw?.hosts.find((h) => h.name === (self ?? bearclaw.self))
+  const session = host?.sessions.find((s) => s.claw)
+  return host && session ? { ...session, host: session.host ?? host.name } : null
 }
 
 const ORANGE = '#ff7c0a'

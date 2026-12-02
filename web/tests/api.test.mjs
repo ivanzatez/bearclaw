@@ -5,6 +5,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { Readable } from 'node:stream';
 
 import { createApi } from '../lib/api.mjs';
 import { createHttpServer } from '../lib/app.mjs';
@@ -618,13 +619,38 @@ test('/api/push routes reach the push module; settings carry its public key; 501
 });
 
 test('/api/claw finds Claw by its workspace (stamped in the bearclaw), POST starts it; Claw is not a list row for push', async () => {
-  const claw = { pid: 1, session_id: 'cccccccc-1', name: 'claw-96', cwd: '/home/tester/.local/state/bearclaw/claw', status: 'idle' };
+  const claw = { pid: 1, session_id: null, harness: 'codex', name: 'claw-96', cwd: '/home/tester/.local/state/bearclaw/claw', status: 'idle' };
   const host = fakeHost('solo', [claw, { pid: 2, session_id: 'aaaaaaaa-1', name: 'work', cwd: '/home/tester/work', status: 'busy' }]);
   host.cli.clawStart = async () => (host.calls.push(['clawStart']), { session: 'claw', dir: '/home/tester/.local/state/bearclaw/claw' });
+  host.cli.clawHarness = async ({ harness, model } = {}) => {
+    if (harness) host.calls.push(['clawHarness', harness, model]);
+    return { harness: harness ?? 'codex', model: model ?? null };
+  };
   const config = normalizeConfig({ self: 'solo' }, { env: {}, home: '/home/tester' });
   const api = createApi({ config, ...host, warmBearclaw: false });
-  const get = await api({ method: 'GET', headers: {} }, new URL('http://x/api/claw'));
-  assert.equal(get.body.session.session_id, 'cccccccc-1');
+  const url = new URL('http://x/api/claw');
+  const get = await api({ method: 'GET', headers: {} }, url);
+  assert.equal(get.body.session.session_id, 'pid-1');
+  assert.equal(get.body.session.harness, 'codex');
+  assert.deepEqual(get.body.preference, { harness: 'codex', model: null });
+  const sent = await api(Object.assign(
+    Readable.from([Buffer.from(JSON.stringify({ text: 'What is running?' }))]),
+    { method: 'POST', headers: {} },
+  ), new URL('http://x/api/hosts/solo/sessions/pid-1/send'));
+  assert.equal(sent.status, 200);
+  assert.deepEqual(host.calls.pop(), ['send', 'pid-1', 'What is running?']);
+  const switchClaw = (body) => api(Object.assign(
+    Readable.from([Buffer.from(JSON.stringify(body))]),
+    { method: 'PUT', headers: {} },
+  ), url);
+  await assert.rejects(switchClaw({ harness: 'claude' }), /confirm ending/);
+  await assert.rejects(switchClaw({ harness: 'pi', confirmed: true }), /harness must be/);
+  await assert.rejects(switchClaw({ harness: 'claude', model: '--model x', confirmed: true }), /invalid model/);
+  assert.deepEqual(host.calls, []);
+  const switched = await switchClaw({ harness: 'claude', model: 'sonnet', confirmed: true });
+  assert.equal(switched.body.session, null);
+  assert.deepEqual(switched.body.preference, { harness: 'claude', model: 'sonnet' });
+  assert.deepEqual(host.calls, [['clawHarness', 'claude', 'sonnet']]);
   assert.equal(get.body.dir, '/home/tester/.local/state/bearclaw/claw');
   const post = await api({ method: 'POST', headers: {}, async *[Symbol.asyncIterator]() {} }, new URL('http://x/api/claw'));
   assert.equal(post.body.tmuxSession, 'claw');
@@ -761,16 +787,21 @@ test('the CLI wrappers for Claw, tasks and the todo run --local commands and sur
   const run = async (bin, args) => {
     calls.push(args);
     if (args.includes('tasks')) throw Object.assign(new Error('exit 1'), { stderr: 'Error: no Productive token: set $PRODUCTIVE_AUTH_TOKEN\n' });
+    if (args.includes('harness')) return { stdout: '{"harness":"codex","model":"example-model"}', stderr: '' };
     if (args.includes('start')) return { stdout: '{"session":"claw","dir":"/d"}', stderr: '' };
     return { stdout: '{"version":1,"items":[]}', stderr: '' };
   };
   const cli = createBearclawCli({ run, bin: '/x/bearclaw' });
   assert.deepEqual(await cli.clawStart(), { session: 'claw', dir: '/d' });
+  assert.deepEqual(await cli.clawHarness(), { harness: 'codex', model: 'example-model' });
+  await cli.clawHarness({ harness: 'codex', model: 'example-model' });
   await assert.rejects(cli.tasks(), /no Productive token/);
   await cli.todoEdit({ op: 'add', text: 'one line', task: 'https://t/1' });
   await cli.todoEdit({ op: 'rm', id: 4 });
   assert.deepEqual(calls, [
     ['--local', 'claw', 'start', '--json'],
+    ['--local', 'claw', 'harness', '--json'],
+    ['--local', 'claw', 'harness', '--json', 'codex', '-y', '--model', 'example-model'],
     ['--local', 'tasks', '--json'],
     ['--local', 'todo', 'add', 'one line', '--task', 'https://t/1'],
     ['--local', 'todo', 'list', '--json'],

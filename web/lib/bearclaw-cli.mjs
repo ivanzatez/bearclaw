@@ -527,6 +527,12 @@ export function createBearclawCli({ run, bin = 'bearclaw', timeoutMs = 8000 } = 
   /** Claw, the dashboard's operator: `bearclaw --local claw start --json` → `{ session, dir }` (found, or started in tmux). */
   const clawStart = ({ timeoutMs: t = 30 * 1000 } = {}) => jsonCommand(['--local', 'claw', 'start', '--json'], 'bearclaw claw start', t);
 
+  const clawHarness = ({ harness, model, timeoutMs: t = 30 * 1000 } = {}) => jsonCommand(
+    ['--local', 'claw', 'harness', '--json', ...(harness ? [harness, '-y', ...(model ? ['--model', model] : [])] : [])],
+    'bearclaw claw harness',
+    t,
+  );
+
   /** Your open Productive tasks: `bearclaw --local tasks --json` → `{ tasks: [...] }`. */
   const tasks = ({ timeoutMs: t = 60 * 1000 } = {}) => jsonCommand(['--local', 'tasks', '--json'], 'bearclaw tasks', t);
 
@@ -572,6 +578,7 @@ export function createBearclawCli({ run, bin = 'bearclaw', timeoutMs = 8000 } = 
     bin,
     list,
     clawStart,
+    clawHarness,
     tasks,
     todo,
     todoEdit,
