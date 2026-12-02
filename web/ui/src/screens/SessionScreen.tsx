@@ -50,7 +50,7 @@ import { continueDraft } from '@/lib/brief'
 import { modelLabel, relTime, shortCwd } from '@/lib/format'
 import { harnessLabel } from '@/lib/harness'
 import { tailAnchor } from '@/lib/outbox'
-import { findSession, statusMeta, withoutSession } from '@/lib/sessions'
+import { allSessions, delegatedChildren, findSession, statusMeta, withoutSession } from '@/lib/sessions'
 import { stacksKnown } from '@/lib/stacks'
 import { isUndoBackspace, withHint } from '@/lib/shortcuts'
 import { STATUS_TEXT } from '@/lib/styles'
@@ -467,6 +467,9 @@ export function SessionScreen({
     editor: { url: brief.brief?.editorUrl ?? session?.editorUrl, kind: brief.brief?.editor },
     onClose: pane ? onToggleInspector : undefined,
     stack: stackMenu,
+    // The sessions this one delegated: shown here, reached from here, closed from here.
+    delegated: session ? delegatedChildren(session, allSessions(bearclaw)) : undefined,
+    onChildClosed: () => setTimeout(refreshBearclaw, 1500),
     onClosed: () => {
       // Drop it from the list now; the next polls confirm (discovery caches ~2s).
       if (bearclaw) applyBearclaw(withoutSession(bearclaw, host, id))

@@ -101,6 +101,28 @@ test('sessionEvents: waiting on any change into waiting, done on busy → idle, 
   assert.deepEqual(sessionEvents(third.next, [s('b', 'idle')]).events, []); // waiting → idle: answered elsewhere
 });
 
+test('sessionEvents attaches the parent of a delegated child (and leaves plain sessions alone)', () => {
+  const parent = { host: 'mac', session_id: 'p', status: 'busy', tmux_session: 'work-main' };
+  const child = { host: 'mac', session_id: 'k', status: 'busy', tmux_session: 'deleg-1', delegated_from: 'work-main' };
+  const prev = new Map([
+    ['mac/p', 'busy'],
+    ['mac/k', 'busy'],
+  ]);
+  const { events } = sessionEvents(prev, [
+    { ...parent, status: 'idle' },
+    { ...child, status: 'idle' },
+  ]);
+  const byKey = Object.fromEntries(events.map((e) => [e.key, e]));
+  // The parent's own event carries no parent; the child's points back at the parent.
+  assert.equal(byKey['mac/p'].parent, null);
+  assert.equal(byKey['mac/k'].parent?.session_id, 'p');
+  // An orphan (parent gone) notifies as itself.
+  const orphan = sessionEvents(new Map([['mac/o', 'busy']]), [
+    { host: 'mac', session_id: 'o', status: 'idle', delegated_from: 'vanished' },
+  ]);
+  assert.equal(orphan.events[0].parent, null);
+});
+
 test('notificationText keeps one plain line', () => {
   assert.equal(notificationText('## Done\n\nAll **tests** pass: see [the PR](https://x).'), 'Done All tests pass: see the PR.');
   assert.equal(notificationText('a'.repeat(200), 20).length, 20);

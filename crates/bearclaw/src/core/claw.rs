@@ -73,6 +73,9 @@ You are not a work session: do not set a todo item or a sticky note for yourself
 - Delegate to another agent/model (only when the user asks): `bearclaw delegate "<task>" --harness <h> [--model <id>]
   [--dir <dir>] [--wait]` starts a visible session on that agent, marked as delegated from the one that asked; `--wait`
   prints its final answer, otherwise `bearclaw delegate result <handle>` fetches it later. Works both ways (Claude ⇄ Codex).
+  A delegated session does not get its own row in the Sessions list — it groups under the session that started it (a
+  "⤷ N" badge on the parent); open the parent to see, open, peek or close its delegated sessions, and its waiting/done
+  pings come through the parent. `bearclaw list --json` still lists them (with `delegated_from`); `--hide-delegated` omits them.
 - Brain notes live in `bearclaw brain path`; read and write them as files.
 
 ## The dashboard (so you can tell the user how to drive it)

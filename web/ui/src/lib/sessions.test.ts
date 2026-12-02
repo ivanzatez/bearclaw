@@ -3,9 +3,13 @@ import { expect, test } from 'vitest'
 import type { BearclawResponse, Session } from '@/api/types'
 import {
   clusterByStack,
+  delegatedChildren,
+  delegatedStatus,
+  delegationParent,
   findSession,
   findSpawned,
   hiddenAsScheduled,
+  isDelegated,
   isJobSession,
   listView,
   matchesSearch,
@@ -53,6 +57,43 @@ test('listView: flat, sorted by last activity, counts per status', () => {
   const v = listView(bearclaw, {})
   expect(v.sessions.map((x) => x.session_id)).toEqual(['b', 'c', 'a'])
   expect(v.counts).toEqual({ all: 3, waiting: 1, busy: 1, idle: 1, scheduled: 0 })
+})
+
+test('delegated sessions group under their parent, orphans stay at the bottom', () => {
+  const f: BearclawResponse = {
+    self: 'laptop',
+    hosts: [
+      {
+        name: 'laptop',
+        ok: true,
+        sessions: [
+          s({ session_id: 'p', name: 'parent', status: 'idle', updated_at: 500, tmux_session: 'work-main' }),
+          s({ session_id: 'k1', name: 'kid-1', status: 'busy', updated_at: 400, tmux_session: 'deleg-1', delegated_from: 'work-main' }),
+          s({ session_id: 'k2', name: 'kid-2', status: 'waiting', updated_at: 600, tmux_session: 'deleg-2', delegated_from: 'work-main' }),
+          s({ session_id: 'orph', name: 'orphan', status: 'busy', updated_at: 700, tmux_session: 'deleg-9', delegated_from: 'gone-main' }),
+        ],
+      },
+    ],
+  }
+  const all = f.hosts[0].sessions
+  expect(isDelegated(all[1])).toBe(true)
+  expect(isDelegated(all[0])).toBe(false)
+
+  const v = listView(f, {})
+  // The two live children are hidden; the parent and the orphan remain, orphan last.
+  expect(v.sessions.map((x) => x.session_id)).toEqual(['p', 'orph'])
+  // The parent carries its children (in list order), the orphan carries none.
+  const parent = v.sessions[0]
+  expect(parent.delegated?.map((c) => c.session_id)).toEqual(['k1', 'k2'])
+  expect(v.sessions[1].delegated).toBeUndefined()
+  // Counts reflect what is shown (children excluded): parent idle + orphan busy.
+  expect(v.counts).toEqual({ all: 2, waiting: 0, busy: 1, idle: 1, scheduled: 0 })
+
+  // Direct helpers: a waiting child wins the badge; the orphan has no living parent.
+  expect(delegatedChildren(all[0], all).map((c) => c.session_id)).toEqual(['k1', 'k2'])
+  expect(delegatedStatus(delegatedChildren(all[0], all))).toBe('waiting')
+  expect(delegationParent(all[3], all)).toBeUndefined()
+  expect(delegationParent(all[1], all)?.session_id).toBe('p')
 })
 
 test('listView: host + status + search filters', () => {

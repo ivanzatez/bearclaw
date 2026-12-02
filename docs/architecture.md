@@ -245,6 +245,18 @@ One title per session, one source of truth (`core::title`):
   with a message and retried by the caller. Known gap: text half-typed into the session's prompt
   box would be prefixed to `/rename`.
 
+## Delegation grouping
+
+A session started by `bearclaw delegate` carries `delegated_from` (the parent's tmux session, or its
+headline). That is a view-layer grouping, not a contract change: `list --json` still returns every
+session, delegated ones included. Each view hides a delegated child from the top level, shows a
+**⤷ N** badge on the parent, lists the children inside the parent (open/peek/close), keeps an
+orphaned child (parent gone) visible at the bottom, and routes the child's waiting/finished
+notification through the parent. The match (child ↔ parent, the top-level/orphan split, the fanout)
+lives once in `core::delegation` for the Rust side (dashboard + `list --hide-delegated`) and is
+mirrored in `web/ui/src/lib/sessions.ts` (list + detail) and `web/lib/push.mjs` (notifications) —
+keep the three in step.
+
 ## JSON contracts
 
 These are stable APIs — the web app, scripts and future UIs depend on them. Add fields freely;

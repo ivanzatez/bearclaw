@@ -25,6 +25,7 @@ const PEEK_EVERY: Duration = Duration::from_secs(2);
 type PeekFn = fn(&Session) -> Result<String, String>;
 type SendFn = fn(&Session, &str) -> Result<(), String>;
 type FocusFn = fn(&Session) -> Result<(), String>;
+type CloseFn = fn(&Session) -> Result<(), String>;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DetailOutcome {
@@ -35,16 +36,21 @@ pub enum DetailOutcome {
 }
 
 pub struct SessionDetail {
-    /// The session's stable key — rows re-sort under us, an index would drift.
+    /// The *parent* session's stable key — rows re-sort under us, an index would drift.
     pub key: String,
+    /// Which target the detail is acting on: 0 = the session itself, 1..=N = its delegated children
+    /// in order. A parent's delegated sessions are reached from here, not from the top-level list.
+    child_sel: usize,
     pub(crate) peek: Loader<String>,
     brief: Option<Brief>,
-    brief_loaded: bool,
+    /// The key of the target whose brief/peek is loaded, so switching targets reloads them.
+    shown: Option<String>,
     input: Option<LineInput>,
     sent: Option<Receiver<Result<String, String>>>,
     peek_fn: PeekFn,
     send_fn: SendFn,
     focus_fn: FocusFn,
+    close_fn: CloseFn,
 }
 
 fn real_peek(s: &Session) -> Result<String, String> {
@@ -56,33 +62,72 @@ fn real_send(s: &Session, text: &str) -> Result<(), String> {
 fn real_focus(s: &Session) -> Result<(), String> {
     backend::focus(s).map_err(|e| e.to_string())
 }
+/// Close a delegated child: tear down its tmux session (delegated sessions are always tmux-backed).
+fn real_close(s: &Session) -> Result<(), String> {
+    match s.tmux_session.as_deref() {
+        Some(name) => crate::core::tmux::kill_session(name).map_err(|e| e.to_string()),
+        None => Err("no tmux session to close".into()),
+    }
+}
 
 impl SessionDetail {
     pub fn open(key: String) -> Self {
-        Self::open_with(key, real_peek, real_send, real_focus)
+        Self::open_with(key, real_peek, real_send, real_focus, real_close)
     }
 
-    /// With the backend calls swapped out — tests must never type into a real terminal.
-    pub fn open_with(key: String, peek_fn: PeekFn, send_fn: SendFn, focus_fn: FocusFn) -> Self {
+    /// With the backend calls swapped out — tests must never type into or kill a real terminal.
+    pub fn open_with(
+        key: String,
+        peek_fn: PeekFn,
+        send_fn: SendFn,
+        focus_fn: FocusFn,
+        close_fn: CloseFn,
+    ) -> Self {
         SessionDetail {
             key,
+            child_sel: 0,
             peek: Loader::new(),
             brief: None,
-            brief_loaded: false,
+            shown: None,
             input: None,
             sent: None,
             peek_fn,
             send_fn,
             focus_fn,
+            close_fn,
         }
     }
 
-    fn find<'a>(&self, rows: &'a [Session]) -> Option<&'a Session> {
+    /// The parent session this detail is pinned to.
+    fn parent<'a>(&self, rows: &'a [Session]) -> Option<&'a Session> {
         rows.iter().find(|r| r.row_key() == self.key)
     }
 
+    /// The acting-on chain: the parent first, then its delegated children in `rows` order.
+    fn targets<'a>(&self, rows: &'a [Session]) -> Vec<&'a Session> {
+        let Some(p) = self.parent(rows) else {
+            return Vec::new();
+        };
+        let mut v = vec![p];
+        v.extend(crate::core::delegation::children_of(p, rows));
+        v
+    }
+
+    /// The target the cursor is on (the parent, or one of its children) — clamped to what exists.
+    fn current<'a>(&self, rows: &'a [Session]) -> Option<&'a Session> {
+        let t = self.targets(rows);
+        if t.is_empty() {
+            return None;
+        }
+        Some(t[self.child_sel.min(t.len() - 1)])
+    }
+
+    /// Kept for the call sites that only care about the pinned session existing.
+    fn find<'a>(&self, rows: &'a [Session]) -> Option<&'a Session> {
+        self.current(rows)
+    }
+
     fn load_brief(&mut self, s: &Session) {
-        self.brief_loaded = true;
         self.brief = s.session_id.as_deref().and_then(|id| {
             let (b, exists) = brief::load(&brief::briefs_dir().ok()?, id).ok()?;
             exists.then_some(b)
@@ -102,9 +147,14 @@ impl SessionDetail {
     /// Re-peek on schedule and collect a finished send. Returns a line for the events log.
     pub fn tick(&mut self, rows: &[Session]) -> Option<String> {
         self.peek.poll();
-        if let Some(s) = self.find(rows).cloned() {
-            if !self.brief_loaded {
+        if let Some(s) = self.current(rows).cloned() {
+            // Moving between the parent and a child (or the first load) reloads the brief and starts
+            // a fresh peek of the newly selected target.
+            let key = s.row_key();
+            if self.shown.as_deref() != Some(key.as_str()) {
+                self.shown = Some(key);
                 self.load_brief(&s);
+                self.peek = Loader::new();
             }
             if self.peek.stale(PEEK_EVERY) {
                 let f = self.peek_fn;
@@ -121,13 +171,26 @@ impl SessionDetail {
     }
 
     pub fn draw(&mut self, f: &mut Frame, area: Rect, rows: &[Session]) {
-        let Some(s) = self.find(rows) else {
+        let targets = self.targets(rows);
+        if targets.is_empty() {
             f.render_widget(
                 Paragraph::new(" session ended — esc back")
                     .style(Style::default().fg(Color::DarkGray)),
                 area,
             );
             return;
+        }
+        let cur = self.child_sel.min(targets.len() - 1);
+        let s = targets[cur];
+        let on_child = cur > 0;
+        let hint = if targets.len() > 1 {
+            if on_child {
+                " ↑↓ pick · ⏎ focus · s send · x close · r re-read · esc back "
+            } else {
+                " ↑↓ pick delegated · ⏎ focus · s send · r re-read · esc back "
+            }
+        } else {
+            " s send · ⏎ focus · r re-read · esc back "
         };
         let block = Block::default()
             .borders(Borders::ALL)
@@ -136,10 +199,7 @@ impl SessionDetail {
                 &format!(" {} · {} ", s.headline(), s.status),
                 area.width.saturating_sub(2) as usize,
             ))
-            .title_bottom(Line::styled(
-                " s send · ⏎ focus · r re-read · esc back ",
-                Style::default().fg(Color::DarkGray),
-            ));
+            .title_bottom(Line::styled(hint, Style::default().fg(Color::DarkGray)));
         let inner = block.inner(area);
         f.render_widget(block, area);
         let width = inner.width as usize;
@@ -155,6 +215,36 @@ impl SessionDetail {
             ),
             Style::default().fg(Color::Gray),
         )];
+        // The delegated sessions started from this one: a selectable list (the parent is row 0),
+        // with the cursor on whichever target the screen below is showing.
+        if targets.len() > 1 {
+            top.push(Line::styled(
+                format!(" Delegated ({})", targets.len() - 1),
+                Style::default().add_modifier(Modifier::BOLD),
+            ));
+            for (i, t) in targets.iter().enumerate() {
+                let (dot, word) = crate::cli::render::status_words(&t.status);
+                let selected = i == cur;
+                let caret = if selected { '▸' } else { ' ' };
+                let who = if i == 0 {
+                    format!("{} (this)", t.headline())
+                } else {
+                    format!("⤷ {}", t.headline())
+                };
+                let text = fit(
+                    &format!(" {caret}{dot} {who} · {word}"),
+                    width.saturating_sub(1),
+                );
+                let style = if selected {
+                    Style::default()
+                        .fg(Color::White)
+                        .add_modifier(Modifier::BOLD)
+                } else {
+                    Style::default().fg(Color::Gray)
+                };
+                top.push(Line::styled(text, style));
+            }
+        }
         if let Some(b) = &self.brief {
             let bold = Style::default().add_modifier(Modifier::BOLD);
             if !b.summary.trim().is_empty() {
@@ -245,16 +335,44 @@ impl SessionDetail {
         match k.code {
             KeyCode::Esc | KeyCode::Left | KeyCode::Backspace => DetailOutcome::Close,
             KeyCode::Char('q') => DetailOutcome::Quit,
+            // Move the cursor over [parent, …children]; tick reloads the peek/brief for the new one.
+            KeyCode::Up | KeyCode::Char('k') => {
+                self.child_sel = self.child_sel.saturating_sub(1);
+                DetailOutcome::None
+            }
+            KeyCode::Down | KeyCode::Char('j') => {
+                let last = self.targets(rows).len().saturating_sub(1);
+                self.child_sel = (self.child_sel + 1).min(last);
+                DetailOutcome::None
+            }
             KeyCode::Char('s') => {
                 self.input = Some(LineInput::new("send"));
                 DetailOutcome::None
             }
             KeyCode::Char('r') => {
-                self.brief_loaded = false;
+                // Force tick to reload the current target's brief and screen.
+                self.shown = None;
                 self.peek = Loader::new();
                 DetailOutcome::None
             }
-            KeyCode::Enter | KeyCode::Char('o') => match self.find(rows) {
+            // Close a delegated child (never the parent): tear down its terminal.
+            KeyCode::Char('x') | KeyCode::Char('K') if self.child_sel > 0 => {
+                match self.current(rows) {
+                    Some(c) => {
+                        let label = c.label();
+                        let out = match (self.close_fn)(c) {
+                            Ok(()) => DetailOutcome::Log(format!("closed {label}")),
+                            Err(e) => DetailOutcome::Log(format!("close failed: {e}")),
+                        };
+                        // The child is going away; fall back to the parent.
+                        self.child_sel = 0;
+                        self.shown = None;
+                        out
+                    }
+                    None => DetailOutcome::None,
+                }
+            }
+            KeyCode::Enter | KeyCode::Char('o') => match self.current(rows) {
                 Some(s) => match (self.focus_fn)(s) {
                     Ok(()) => DetailOutcome::None,
                     Err(e) => DetailOutcome::Log(format!("focus failed: {e}")),
@@ -276,6 +394,7 @@ mod tests {
     use std::time::{Duration, Instant};
 
     static SENT: Mutex<Vec<String>> = Mutex::new(Vec::new());
+    static CLOSED: Mutex<Vec<String>> = Mutex::new(Vec::new());
 
     fn no_peek(_: &Session) -> Result<String, String> {
         Err("fake: peeks are off in tests".into())
@@ -285,6 +404,10 @@ mod tests {
         Ok(())
     }
     fn no_focus(_: &Session) -> Result<(), String> {
+        Ok(())
+    }
+    fn record_close(s: &Session) -> Result<(), String> {
+        CLOSED.lock().unwrap().push(s.label());
         Ok(())
     }
 
@@ -332,7 +455,7 @@ mod tests {
     fn detail_pins_its_session_and_sends_through_input() {
         let rows = rows();
         let key = rows[0].row_key();
-        let mut d = SessionDetail::open_with(key, no_peek, record_send, no_focus);
+        let mut d = SessionDetail::open_with(key, no_peek, record_send, no_focus, record_close);
         settle(&mut d, &rows, |d, _| !d_peek_loading(d));
         let s = screen(&mut d, &rows);
         assert!(
@@ -366,5 +489,60 @@ mod tests {
 
     fn d_peek_loading(d: &SessionDetail) -> bool {
         d.peek.loading || d.peek.error.is_none() && d.peek.data.is_none()
+    }
+
+    /// A parent with one delegated child: the child is listed, the cursor reaches it, a send goes to
+    /// it, and `x` closes it.
+    #[test]
+    fn detail_lists_and_acts_on_delegated_children() {
+        CLOSED.lock().unwrap().clear();
+        let rows = vec![
+            Session {
+                name: Some("parent".into()),
+                session_id: Some("id-parent".into()),
+                status: "idle".into(),
+                tmux_session: Some("work-main".into()),
+                backend: crate::core::discovery::Backend::Tmux,
+                ..Default::default()
+            },
+            Session {
+                name: Some("deleg-kid".into()),
+                session_id: Some("id-kid".into()),
+                status: "busy".into(),
+                tmux_session: Some("deleg-1".into()),
+                backend: crate::core::discovery::Backend::Tmux,
+                delegated_from: Some("work-main".into()),
+                ..Default::default()
+            },
+        ];
+        let key = rows[0].row_key();
+        let mut d = SessionDetail::open_with(key, no_peek, record_send, no_focus, record_close);
+        settle(&mut d, &rows, |d, _| !d_peek_loading(d));
+
+        // The parent's screen names the child under "Delegated".
+        let s = screen(&mut d, &rows);
+        assert!(
+            s.contains("Delegated (1)") && s.contains("deleg-kid"),
+            "{s}"
+        );
+
+        // `x` on the parent does nothing (you cannot close the session you are in).
+        assert_eq!(d.key(k(KeyCode::Char('x')), &rows), DetailOutcome::None);
+        assert!(CLOSED.lock().unwrap().is_empty());
+
+        // Move the cursor onto the child, send it a message.
+        d.key(k(KeyCode::Down), &rows);
+        d.key(k(KeyCode::Char('s')), &rows);
+        for c in "ping".chars() {
+            d.key(k(KeyCode::Char(c)), &rows);
+        }
+        d.key(k(KeyCode::Enter), &rows);
+        settle(&mut d, &rows, |_, m| m.is_some());
+        assert!(SENT.lock().unwrap().contains(&"ping".to_string()));
+
+        // `x` now closes the child and falls back to the parent.
+        let out = d.key(k(KeyCode::Char('x')), &rows);
+        assert_eq!(out, DetailOutcome::Log("closed deleg-kid".into()));
+        assert_eq!(CLOSED.lock().unwrap().as_slice(), ["deleg-kid"]);
     }
 }

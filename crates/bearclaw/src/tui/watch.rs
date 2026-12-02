@@ -39,7 +39,7 @@ use crate::core::naming::{GenOpts, NameCache, NameJob, NameMsg, NamePool, NameSo
 use crate::error::{Error, Result};
 use crate::tui::dash::keys::{self, Action, RenameAction};
 use crate::tui::dash::layout::{self as dashlayout, Density, Plan};
-use crate::tui::dash::rows::{self, BearclawCtx, session_item};
+use crate::tui::dash::rows::{self, BearclawCtx};
 use crate::tui::notify::notify;
 use crate::tui::tabs::editor::{Editor, EditorOutcome};
 use crate::tui::tabs::session::{DetailOutcome, SessionDetail};
@@ -142,6 +142,16 @@ fn tick(state: &mut State, stuck_secs: i64) -> (Vec<Session>, Vec<Ev>) {
         seen.insert(key.clone());
         let prev = state.get(&key).cloned().unwrap_or_default();
         let label = r.label();
+        // A delegated child is a detail of the session that started it: its notifications go through
+        // the parent ("parent ⤷ child …") rather than standing alone under a cryptic handle. An
+        // orphan (parent gone) falls back to its own label.
+        let evlabel = match crate::core::delegation::is_delegated(r)
+            .then(|| crate::core::delegation::parent_of(r, &rows).map(|p| p.headline()))
+            .flatten()
+        {
+            Some(owner) => format!("{owner} ⤷ {label}"),
+            None => label.clone(),
+        };
         let known = state.contains_key(&key);
 
         if prev.status == "busy" && r.status == "idle" {
@@ -149,23 +159,23 @@ fn tick(state: &mut State, stuck_secs: i64) -> (Vec<Session>, Vec<Ev>) {
             push(
                 "✅",
                 format!(
-                    "{label} finished — {}",
+                    "{evlabel} finished — {}",
                     t.chars().take(40).collect::<String>()
                 ),
             );
             notify(
                 "Session finished",
-                &format!("{label}: {}", t.chars().take(60).collect::<String>()),
+                &format!("{evlabel}: {}", t.chars().take(60).collect::<String>()),
             );
         } else if known && prev.status != "waiting" && r.is_waiting() {
             // The registry tells us this outright — no screen-scraping needed.
             let what = r.waiting_for.as_deref().unwrap_or("input needed");
-            push("⏸", format!("{label} needs you — {what}"));
-            notify("Session needs you", &format!("{label}: {what}"));
+            push("⏸", format!("{evlabel} needs you — {what}"));
+            notify("Session needs you", &format!("{evlabel}: {what}"));
         } else if known && prev.status != "busy" && r.status == "busy" {
-            push("▶", format!("{label} working"));
+            push("▶", format!("{evlabel} working"));
         } else if !known {
-            push("＋", format!("{label} appeared"));
+            push("＋", format!("{evlabel} appeared"));
         }
 
         // Stuck: idle past the threshold and blocked on a prompt — check once per idle episode.
@@ -179,11 +189,11 @@ fn tick(state: &mut State, stuck_secs: i64) -> (Vec<Session>, Vec<Ev>) {
             if awaiting(&screen) {
                 push(
                     "⚠",
-                    format!("{label} waiting for your input ({})", ago(r.updated_at)),
+                    format!("{evlabel} waiting for your input ({})", ago(r.updated_at)),
                 );
                 notify(
                     "Session waiting",
-                    &format!("{label} is blocked on a prompt"),
+                    &format!("{evlabel} is blocked on a prompt"),
                 );
             }
             stuck_notified = true;
@@ -990,12 +1000,16 @@ fn run_tui(o: WatchOpts) -> Result<()> {
         }
         // The registry knows nothing about titles, and `rows` came from it.
         apply_titles(&mut rows, &naming.titles);
-        if selected.is_none() && !rows.is_empty() {
-            selected = Some(rows[0].row_key());
+        // The list (and its cursor) walk the top level only: delegated sessions group under the one
+        // that started them, reached through its detail. `rows` stays the full set for the detail,
+        // the notifications and the Claw card; `visible` is what the Sessions tab shows.
+        let visible = crate::core::delegation::visible(&rows);
+        if selected.is_none() && !visible.is_empty() {
+            selected = Some(visible[0].row_key());
         }
-        let sel = selected_row(&rows, selected.as_deref());
+        let sel = selected_row(&visible, selected.as_deref());
         // ListState::offset survives a shrinking list and can point past the end.
-        clamp_offset(&mut dash, rows.len());
+        clamp_offset(&mut dash, visible.len());
 
         tabs.tick_all();
         dash.reminder_ping = tabs.view(Tab::Reminders).is_some_and(|v| v.ping());
@@ -1099,7 +1113,7 @@ fn run_tui(o: WatchOpts) -> Result<()> {
         // the pending `/rename` then landed in that session.
         if renaming.is_some() {
             if let Event::Resize(_, _) = ev {
-                clamp_offset(&mut dash, rows.len());
+                clamp_offset(&mut dash, visible.len());
             }
             if let Event::Paste(text) = &ev
                 && let Some(r) = renaming.as_mut()
@@ -1359,7 +1373,7 @@ fn run_tui(o: WatchOpts) -> Result<()> {
             }
             // A resize needs a redraw (the loop does that anyway) and a re-clamp.
             Event::Resize(_, _) => {
-                clamp_offset(&mut dash, rows.len());
+                clamp_offset(&mut dash, visible.len());
                 Action::None
             }
             _ => Action::None,
@@ -1374,7 +1388,7 @@ fn run_tui(o: WatchOpts) -> Result<()> {
             // Pin the target now: `sel` is recomputed from the live rows every
             // iteration, so by the time ⏎ lands it may point at someone else.
             Action::Rename => {
-                if let Some(r) = rows.get(sel) {
+                if let Some(r) = visible.get(sel) {
                     renaming = Some(Rename {
                         key: r.key(),
                         buf: String::new(),
@@ -1386,7 +1400,7 @@ fn run_tui(o: WatchOpts) -> Result<()> {
                 dash.new_session = Some(SpawnForm::new("new session in", default_session_dir()));
             }
             Action::Detail => {
-                if let Some(r) = rows.get(sel) {
+                if let Some(r) = visible.get(sel) {
                     dash.detail = Some(SessionDetail::open(r.row_key()));
                 }
             }
@@ -1406,22 +1420,22 @@ fn run_tui(o: WatchOpts) -> Result<()> {
                     log.truncate(EVENT_CAP);
                 }
             }
-            Action::Up if !rows.is_empty() => {
-                selected = Some(rows[sel.saturating_sub(1)].row_key());
+            Action::Up if !visible.is_empty() => {
+                selected = Some(visible[sel.saturating_sub(1)].row_key());
             }
-            Action::Down if !rows.is_empty() => {
-                selected = Some(rows[(sel + 1).min(rows.len() - 1)].row_key());
+            Action::Down if !visible.is_empty() => {
+                selected = Some(visible[(sel + 1).min(visible.len() - 1)].row_key());
             }
             Action::Up | Action::Down => {}
             Action::Focus => {
-                if let Some(r) = rows.get(sel).cloned() {
+                if let Some(r) = visible.get(sel).cloned() {
                     open_session(&r, &mut dash, &mut log);
                 }
             }
             // Digit and tap indices are raw — re-clamp before trusting them.
-            Action::JumpTo(idx) if idx < rows.len() => {
-                selected = Some(rows[idx].row_key());
-                let r = rows[idx].clone();
+            Action::JumpTo(idx) if idx < visible.len() => {
+                selected = Some(visible[idx].row_key());
+                let r = visible[idx].clone();
                 open_session(&r, &mut dash, &mut log);
             }
             Action::JumpTo(_) => {}
@@ -1432,13 +1446,16 @@ fn run_tui(o: WatchOpts) -> Result<()> {
                 let purpose = if bulk { Purpose::Bulk } else { Purpose::Offer };
                 let keys: Vec<String> = if bulk {
                     // Only the cwd+hash names — a name a human or an earlier
-                    // pass chose is not ours to replace in bulk.
-                    rows.iter()
+                    // pass chose is not ours to replace in bulk. Delegated children
+                    // are not in `visible`, so a bulk rename never touches them.
+                    visible
+                        .iter()
                         .filter(|r| r.is_derived_name())
                         .map(Session::key)
                         .collect()
                 } else {
-                    rows.get(sel)
+                    visible
+                        .get(sel)
                         .map(|r| vec![r.key()])
                         .into_iter()
                         .flatten()
@@ -1966,9 +1983,12 @@ fn draw_in(
     dash.tick = dash.tick.wrapping_add(1);
     let naming = dash.naming;
     let tick = dash.tick;
+    // The list shows the top level only (delegated sessions group under their parent); `sel` indexes
+    // it. `rows` stays the full set for the header, the detail and the per-row delegation badge.
+    let visible = crate::core::delegation::visible(rows);
     // The selected session's note: beside the list on a wide pane, below it on a narrow one
     // (in the events pane's place), and only when there is one.
-    let note = rows
+    let note = visible
         .get(sel)
         .and_then(|r| Some((r, dash.notes.get(r.session_id.as_ref()?)?.clone())));
     let (area, note_area, hide_events) = match &note {
@@ -1989,7 +2009,7 @@ fn draw_in(
         }
         None => (area, None, false),
     };
-    let longest = rows
+    let longest = visible
         .iter()
         .map(|r| width_of(&r.headline()))
         .max()
@@ -1997,7 +2017,7 @@ fn draw_in(
     let mut plan = dashlayout::plan(
         area.width,
         area.height,
-        rows.len(),
+        visible.len(),
         longest,
         dash.force_two_row,
     );
@@ -2016,7 +2036,7 @@ fn draw_in(
         area.height,
         plan.borders,
         plan.item_height(),
-        rows.len(),
+        visible.len(),
         log.len(),
     );
     plan.events_height = events_height;
@@ -2055,7 +2075,7 @@ fn draw_in(
         dash.list_area = Rect::default();
     } else {
         let ctx = BearclawCtx::of(rows, &plan);
-        render_sessions(f, chunks[1], rows, sel, &plan, &ctx, dash);
+        render_sessions(f, chunks[1], &visible, rows, sel, &plan, &ctx, dash);
         if events_height > 0 {
             render_events(f, chunks[2], log, &plan);
         }
@@ -2284,10 +2304,12 @@ fn sessions_title(ctx: &BearclawCtx) -> String {
         .unwrap_or_else(|| " Sessions ".to_string())
 }
 
+#[allow(clippy::too_many_arguments)]
 fn render_sessions(
     f: &mut ratatui::Frame,
     area: Rect,
     rows: &[Session],
+    all: &[Session],
     sel: usize,
     plan: &Plan,
     ctx: &BearclawCtx,
@@ -2343,7 +2365,10 @@ fn render_sessions(
     let items: Vec<_> = rows
         .iter()
         .enumerate()
-        .map(|(i, r)| session_item(r, plan, ctx, i, i == sel))
+        .map(|(i, r)| {
+            let deleg = crate::core::delegation::fanout(r, all);
+            rows::session_item_deleg(r, plan, ctx, i, i == sel, deleg)
+        })
         .collect();
     dash.list.select(Some(sel));
     dash.list_area = list_area;

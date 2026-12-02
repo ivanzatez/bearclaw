@@ -40,7 +40,7 @@ the first rung with hits wins. Two hits on the same rung is an error that lists 
 | command | does |
 | --- | --- |
 | `bearclaw` | `watch` on a terminal; a one-shot `list` when stdout is piped |
-| `bearclaw list [--json] [-a, --all-hosts]` (alias `ls`) | live sessions: title, status, age, context usage (`ctx 62%`), terminal, cwd. `--json` is an array whose rows all carry `host`; `-a` queries every configured host in parallel. The text view ends with `N dormant (bearclaw restore)` when a reboot left [dormant sessions](#session-recovery). Every local `list` also records the [snapshot](#session-recovery) |
+| `bearclaw list [--json] [-a, --all-hosts] [--hide-delegated]` (alias `ls`) | live sessions: title, status, age, context usage (`ctx 62%`), terminal, cwd. `--json` is an array whose rows all carry `host`; `-a` queries every configured host in parallel. `--hide-delegated` drops sessions [delegated from](#delegation) another running session (they group under it). The text view ends with `N dormant (bearclaw restore)` when a reboot left [dormant sessions](#session-recovery). Every local `list` also records the [snapshot](#session-recovery) |
 | `bearclaw peek <target> [--lines N]` | what the session's terminal shows now (default 40 lines) |
 | `bearclaw send <target> <text>` | type text into the session and press Enter |
 | `bearclaw rename <target> <title> [--no-tmux-sync] [--force] [--json]` | rename the session's one title: Claude's `/rename` (the source of truth), then its tmux session follows as a slug of it (`Fix Login` → `fix-login`, `-2` on a collision) when the tmux session is that Claude session's own (one window, one pane). A session **waiting on a prompt** is held (exit 1; `--json`: exit 3) — typed keys would be its answer; busy sessions are fine (Claude runs `/rename` mid-turn without disturbing the turn). Codex gets `/rename`, pi `/name`; a busy Codex / pi session is held too (`held: "busy"`) — they would queue the text as a message. `--force` overrides the hold. `--json` prints `{ ok, result: renamed\|sent\|held, session_id, pid, host, from, title, held, tmux: { renamed, from, to, note }, message }` |
@@ -106,6 +106,17 @@ another Claude model).
 The delegated session is marked **delegated from** the session that ran the command: the
 `@bearclaw_delegated_from` tmux option, surfaced as `delegated_from` in `list --json` and the web
 (the delegating session is found by its process tree, or `$TMUX_PANE` when a sandbox hides it).
+
+A delegated session is a detail of the one that started it, not a peer in the list. The Sessions
+list (dashboard and web) hides it from the top level and puts a **⤷ N** badge on the parent — the
+count of its delegated children, coloured by the most urgent one (waiting › busy › idle). Open the
+parent to see them listed and to open (focus), peek or close each; their waiting/finished
+notifications go through the parent (`parent ⤷ child finished`) rather than standing alone. If the
+parent is no longer running its orphaned children stay visible (grouped at the bottom) so the work
+is never lost. `list --json` still returns every delegated session, each with its `delegated_from`;
+`bearclaw list --hide-delegated` omits the ones whose parent is still in the listing. The match is
+one place in the code, `core::delegation`, mirrored in `web/ui/src/lib/sessions.ts` and
+`web/lib/push.mjs`.
 
 `--wait` polls the session until it finishes its turn, then prints its final answer — the last
 assistant message of the transcript, the way a job captures a report; `--timeout <seconds>` bounds

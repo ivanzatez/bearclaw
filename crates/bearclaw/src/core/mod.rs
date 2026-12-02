@@ -8,6 +8,7 @@ pub mod brief;
 pub mod claw;
 pub mod config;
 pub mod context;
+pub mod delegation;
 pub mod discovery;
 pub mod grouping;
 pub mod harness;

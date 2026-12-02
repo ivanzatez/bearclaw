@@ -136,9 +136,26 @@ export function notificationText(text, max = BODY_MAX) {
   return line.length > max ? `${line.slice(0, max - 1).trimEnd()}…` : line;
 }
 
+/** A session's one-line headline, the way the CLI resolves it (mirrors core::title::display_title). */
+function headline(s) {
+  return s.display_title || s.name || (s.session_id ? s.session_id.slice(0, 8) : 'session');
+}
+
+/**
+ * The running parent of a delegated child, or null (an orphan notifies as itself). `delegate` stamps
+ * the child's `delegated_from` with the parent's tmux session, or its headline. Mirrors
+ * core::delegation and web/ui/src/lib/sessions.ts; keep the three in step.
+ */
+function delegationParent(child, sessions) {
+  const from = (child.delegated_from || '').trim();
+  if (!from) return null;
+  return sessions.find((p) => p !== child && (p.tmux_session === from || headline(p) === from)) || null;
+}
+
 /**
  * What changed between two polls: `waiting` when a session starts waiting on the user, `done`
- * when a busy session goes idle. A session seen for the first time is only remembered.
+ * when a busy session goes idle. A session seen for the first time is only remembered. A delegated
+ * child carries its `parent` so the notification goes through it rather than standing alone.
  */
 export function sessionEvents(prev, sessions) {
   const events = [];
@@ -149,8 +166,9 @@ export function sessionEvents(prev, sessions) {
     next.set(key, s.status);
     const before = prev.get(key);
     if (before == null || before === s.status) continue;
-    if (s.status === 'waiting') events.push({ kind: 'waiting', key, session: s });
-    else if (before === 'busy' && s.status === 'idle') events.push({ kind: 'done', key, session: s });
+    const parent = delegationParent(s, sessions);
+    if (s.status === 'waiting') events.push({ kind: 'waiting', key, session: s, parent });
+    else if (before === 'busy' && s.status === 'idle') events.push({ kind: 'done', key, session: s, parent });
   }
   return { events, next };
 }
@@ -268,7 +286,7 @@ export function createPush({
 
   async function notification(ev) {
     const s = ev.session;
-    const name = s.display_title || s.name || s.session_id.slice(0, 8);
+    const name = headline(s);
     let reply = null;
     try {
       reply = await lastReply(s);
@@ -284,11 +302,16 @@ export function createPush({
             ? `Waiting for ${notificationText(s.waiting_for, 80)}`
             : 'Waiting on you'
         : text || 'Finished its turn';
+    // A delegated child notifies through its parent: the title names both, and tapping opens the
+    // parent, where the child is listed. An orphan (no parent) notifies as itself.
+    const open = ev.parent ?? s;
+    const verb = ev.kind === 'waiting' ? 'needs you' : 'finished';
+    const title = ev.parent ? `${headline(ev.parent)} ⤷ ${name} ${verb}` : ev.kind === 'waiting' ? `${name} is waiting on you` : `${name} finished`;
     return {
-      title: ev.kind === 'waiting' ? `${name} is waiting on you` : `${name} finished`,
+      title,
       body,
       tag: ev.key,
-      url: `/#/s/${encodeURIComponent(s.host)}/${encodeURIComponent(s.session_id)}`,
+      url: `/#/s/${encodeURIComponent(open.host)}/${encodeURIComponent(open.session_id)}`,
     };
   }
 

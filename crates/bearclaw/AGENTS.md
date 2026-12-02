@@ -32,6 +32,9 @@ bearclaw delegate "<task>" --harness <claude|codex|pi> [--model <id>] [--dir <pa
   `bearclaw delegate result <handle>`. `--timeout <seconds>` bounds the wait (default 1800).
 - The task is the delegated agent's **whole context** — it starts empty. Spell out the goal, the
   files/commands it needs, and the scope. Err on the side of too much.
+- A session you delegate does not get its own row in the dashboard's Sessions list — it groups under
+  you (a "⤷ N" badge), and its waiting/finished pings reach the user through your row. The user opens
+  your session to see, open, peek or close the sessions you delegated.
 
 **Only delegate when the user asks for it.** Don't hand your own work to another agent on your own
 initiative. When the user does ask, the phrasing is the instruction: build the command and run it;

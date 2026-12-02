@@ -251,12 +251,25 @@ mod tests {
 
     #[test]
     fn typing_edits_the_dir_and_enter_submits() {
+        // The form seeds its harness from spawn-pref; scope that to an empty tempdir so the default
+        // is deterministic (Claude) and the real state file is never read. The lock keeps the
+        // process-global env var from racing the spawn_pref test.
+        let _guard = crate::core::spawn_pref::TEST_ENV_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let dir = tempfile::tempdir().unwrap();
+        let pref = dir.path().join("spawn-pref.json");
+        // SAFETY: serialised by TEST_ENV_LOCK; the var scopes spawn-pref to the tempdir for this test.
+        unsafe { std::env::set_var("BEARCLAW_SPAWN_PREF_FILE", &pref) };
+
         let mut form = SpawnForm::new("new session in", "~/".into());
         assert_eq!(form.cur(), Field::Dir);
         for c in "Code".chars() {
             form.key(k(KeyCode::Char(c)));
         }
-        match form.key(k(KeyCode::Enter)) {
+        let out = form.key(k(KeyCode::Enter));
+        unsafe { std::env::remove_var("BEARCLAW_SPAWN_PREF_FILE") };
+        match out {
             SpawnOutcome::Submit { dir, harness, .. } => {
                 assert!(dir.ends_with("Code"), "dir was {dir}");
                 assert_eq!(harness, Harness::Claude);

@@ -67,15 +67,22 @@ pub fn remember(harness: Harness, model: &str) {
     }
 }
 
+/// `BEARCLAW_SPAWN_PREF_FILE` is process-global, so any test that sets it must hold this first — both
+/// to serialise against the others and so none ever reads or writes the developer's real state file.
+#[cfg(test)]
+pub(crate) static TEST_ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
     fn remembers_per_harness_and_defaults_to_claude() {
+        let _guard = TEST_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let dir = tempfile::tempdir().unwrap();
         let file = dir.path().join("spawn-pref.json");
-        // SAFETY: single-threaded test; the env var scopes the state file to the tempdir.
+        // SAFETY: TEST_ENV_LOCK serialises every test that touches this var, so the set/remove pair
+        // never races another reader, and the var scopes the state file to the tempdir meanwhile.
         unsafe { std::env::set_var("BEARCLAW_SPAWN_PREF_FILE", &file) };
         assert_eq!(last_harness(), Harness::Claude);
         remember(Harness::Codex, "gpt-6.2-sol");

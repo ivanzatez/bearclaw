@@ -178,8 +178,13 @@ pub fn list_rows() -> Vec<Session> {
     rows
 }
 
-pub fn list(json: bool) -> Result<()> {
-    let rows = list_rows();
+pub fn list(json: bool, hide_delegated: bool) -> Result<()> {
+    let mut rows = list_rows();
+    // Delegated sessions group under the one that started them; `--hide-delegated` drops any whose
+    // parent is still in the listing (an orphan stays, so the work is never lost).
+    if hide_delegated {
+        rows = crate::core::delegation::visible(&rows);
+    }
     if json {
         println!("{}", serde_json::to_string_pretty(&rows)?);
     } else {

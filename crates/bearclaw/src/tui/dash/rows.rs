@@ -42,6 +42,7 @@ use ratatui::widgets::ListItem;
 use crate::cli::render::{
     ago, clean_text, column, fit, home_rel, status_words, terminal_label, width_of,
 };
+use crate::core::delegation::Fanout;
 use crate::core::discovery::Session;
 use crate::tui::dash::layout::{Density, Plan};
 
@@ -441,7 +442,20 @@ pub fn session_item(
     idx: usize,
     selected: bool,
 ) -> ListItem<'static> {
-    ListItem::new(session_lines(s, p, ctx, idx, selected))
+    session_item_deleg(s, p, ctx, idx, selected, Fanout::default())
+}
+
+/// [`session_item`] for a parent that has delegated sessions: `deleg` adds the "⤷ N" badge after
+/// the name. A plain row passes [`Fanout::default`].
+pub fn session_item_deleg(
+    s: &Session,
+    p: &Plan,
+    ctx: &BearclawCtx,
+    idx: usize,
+    selected: bool,
+    deleg: Fanout,
+) -> ListItem<'static> {
+    ListItem::new(session_lines_deleg(s, p, ctx, idx, selected, deleg))
 }
 
 /// The lines behind [`session_item`]. Separate so tests can measure their real
@@ -454,22 +468,47 @@ pub fn session_lines(
     idx: usize,
     selected: bool,
 ) -> Vec<Line<'static>> {
+    session_lines_deleg(s, p, ctx, idx, selected, Fanout::default())
+}
+
+/// [`session_lines`] with the delegation fanout, so a parent's name line can carry the "⤷ N" badge.
+pub fn session_lines_deleg(
+    s: &Session,
+    p: &Plan,
+    ctx: &BearclawCtx,
+    idx: usize,
+    selected: bool,
+    deleg: Fanout,
+) -> Vec<Line<'static>> {
     match p.lines {
         // Identity, then where it lives, then what it's doing — one line each,
         // because at phone widths sharing one leaves the prompt a stub.
         3 => vec![
-            head(s, p, ctx, idx, selected),
+            head(s, p, ctx, idx, selected, deleg),
             where_line(s, p, ctx, selected),
             prompt_line(s, p, selected),
         ],
-        2 => vec![head(s, p, ctx, idx, selected), context(s, p, ctx, selected)],
-        _ if p.density == Density::Tiny => vec![tiny(s, p, selected)],
-        _ => vec![one_row(s, p, ctx, idx, selected)],
+        2 => vec![
+            head(s, p, ctx, idx, selected, deleg),
+            context(s, p, ctx, selected),
+        ],
+        _ if p.density == Density::Tiny => vec![tiny(s, p, selected, deleg)],
+        _ => vec![one_row(s, p, ctx, idx, selected, deleg)],
     }
 }
 
+/// The "⤷N●" badge a parent carries for its delegated children (empty when it has none). The glyph
+/// is the children's most urgent status (● busy, ○ idle, ⏸ waiting); [`status_style`] colours it.
+fn deleg_badge(d: Fanout) -> String {
+    if d.count == 0 {
+        return String::new();
+    }
+    let (dot, _) = status_words(d.status());
+    format!(" ⤷{}{dot}", d.count)
+}
+
 /// `● name…` plus an age when there's anything left over.
-fn tiny(s: &Session, p: &Plan, selected: bool) -> Line<'static> {
+fn tiny(s: &Session, p: &Plan, selected: bool, deleg: Fanout) -> Line<'static> {
     let (dot, _) = status_words(&s.status);
     let mut r = RowBuf::new(p.width);
     let caret = if selected { '▸' } else { ' ' };
@@ -480,8 +519,12 @@ fn tiny(s: &Session, p: &Plan, selected: bool) -> Line<'static> {
     } else {
         String::new()
     };
-    let name_room = r.room().saturating_sub(width_of(&age));
+    let badge = deleg_badge(deleg);
+    let name_room = r.room().saturating_sub(width_of(&age) + width_of(&badge));
     r.push(fit(&s.headline(), name_room), name_style());
+    if !badge.is_empty() {
+        r.push(badge, status_style(deleg.status()));
+    }
     if !age.is_empty() {
         r.fill_to(p.width.saturating_sub(width_of(&age)));
         r.push(age, dim_style());
@@ -492,17 +535,26 @@ fn tiny(s: &Session, p: &Plan, selected: bool) -> Line<'static> {
 /// Columnar single line: caret, dot, name, status, age, terminal, dir, prompt.
 /// The compact mode `z` switches to when fifteen sessions matter more than
 /// reading any one of them.
-fn one_row(s: &Session, p: &Plan, ctx: &BearclawCtx, idx: usize, selected: bool) -> Line<'static> {
+fn one_row(
+    s: &Session,
+    p: &Plan,
+    ctx: &BearclawCtx,
+    idx: usize,
+    selected: bool,
+    deleg: Fanout,
+) -> Line<'static> {
     let (dot, word) = status_words(&s.status);
     let st = status_style(&s.status);
     let mut r = RowBuf::new(p.width);
 
     push_prefix(&mut r, p, idx, selected);
     r.push(format!("{dot} "), st);
-    r.push(
-        column(&s.headline(), p.name_width.min(r.room())),
-        name_style(),
-    );
+    let badge = deleg_badge(deleg);
+    let name_cap = p.name_width.min(r.room()).saturating_sub(width_of(&badge));
+    r.push(column(&s.headline(), name_cap), name_style());
+    if !badge.is_empty() {
+        r.push(badge, status_style(deleg.status()));
+    }
     r.push(" ", Style::default());
     if p.show_status_word {
         r.push(column(word, WORD_CELL), st);
@@ -564,7 +616,14 @@ fn cells_width(cells: &[(String, Style)]) -> usize {
 
 /// Line 1 of a full item: the name, as big as the pane allows, with the state
 /// column pinned right.
-fn head(s: &Session, p: &Plan, ctx: &BearclawCtx, idx: usize, selected: bool) -> Line<'static> {
+fn head(
+    s: &Session,
+    p: &Plan,
+    ctx: &BearclawCtx,
+    idx: usize,
+    selected: bool,
+    deleg: Fanout,
+) -> Line<'static> {
     let (dot, _) = status_words(&s.status);
     let st = status_style(&s.status);
     let left = indent(p);
@@ -585,10 +644,18 @@ fn head(s: &Session, p: &Plan, ctx: &BearclawCtx, idx: usize, selected: bool) ->
     let mut r = RowBuf::new(p.width);
     push_prefix(&mut r, p, idx, selected);
     r.push(format!("{dot} "), st);
-    let name_cap = p.name_width.min(p.width.saturating_sub(left + 1 + right));
+    // The "⤷ N" badge, if any, sits right after the name and is counted into the name's budget.
+    let badge = deleg_badge(deleg);
+    let bw = width_of(&badge);
+    let name_cap = p
+        .name_width
+        .min(p.width.saturating_sub(left + 1 + right + bw));
     let name = fit(&s.headline(), name_cap);
-    let used = left + width_of(&name);
+    let used = left + width_of(&name) + bw;
     r.push(name, name_style());
+    if !badge.is_empty() {
+        r.push(badge, status_style(deleg.status()));
+    }
     if right > 0 {
         // The block's own width, unless this row's name is long enough to need
         // more — in which case it pushes its own status column right and leaves

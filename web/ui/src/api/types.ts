@@ -57,6 +57,17 @@ export interface Session {
   operator?: boolean
   /** Claw, the dashboard's operator (its workspace's session): shown in the Claw tab, not the list. */
   claw?: boolean
+  /**
+   * The session that delegated this one (`bearclaw delegate` → the parent's tmux session, or its
+   * headline): this is a delegated child, grouped under its parent rather than shown on its own.
+   * Null/absent = not delegated. See `lib/sessions.ts` (`delegatedChildren`).
+   */
+  delegated_from?: string | null
+  /**
+   * Client-only: the delegated children grouped under this parent, filled in by `listView`. Never
+   * sent by the server — the API carries the flat list, the UI does the grouping.
+   */
+  delegated?: Session[]
 }
 
 /** `origin` on a session row: the job and the run id (`<job>/<run>` in its tmux environment). */

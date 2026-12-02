@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react'
+import { Link } from 'wouter'
 import {
   CodeXmlIcon,
   CopyIcon,
@@ -16,7 +17,10 @@ import { toast } from 'sonner'
 import { api, sessionErrorMessage } from '@/api/client'
 import type { AutoNameRun, Session } from '@/api/types'
 import { BriefSection, type BriefSectionProps } from '@/components/session/BriefSection'
+import { StatusDot } from '@/components/StatusDot'
 import { Button } from '@/components/ui/button'
+import { sessionHref } from '@/lib/sessions'
+import { sessionTitle } from '@/lib/title'
 import { Drawer, DrawerContent, DrawerDescription, DrawerHeader, DrawerTitle } from '@/components/ui/drawer'
 import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group'
 import { useSessionTitle } from '@/hooks/useTitles'
@@ -47,6 +51,10 @@ export interface DetailsPanelProps {
   onTermLines: (n: number) => void
   /** Called after a successful close (navigate away). */
   onClosed: () => void
+  /** Sessions delegated from this one (grouped here instead of in the list); undefined = none. */
+  delegated?: Session[]
+  /** Re-poll after a delegated child is closed. */
+  onChildClosed?: () => void
   /** The brief at the top of the panel. */
   brief: Omit<BriefSectionProps, 'desktop' | 'cancelEditRef'>
   /** "Open in VS Code / Cursor" for the session's checkout (Brief.editorUrl, else the bearclaw row's). */
@@ -184,6 +192,22 @@ export function DetailsPanel(p: DetailsPanelProps & { variant: 'drawer' | 'panel
     }
   }
 
+  // Closing a delegated child: a straight kill (no two-tap arm — these are autonomous helpers).
+  const [closingChild, setClosingChild] = useState<string | null>(null)
+  const closeChild = async (c: Session) => {
+    if (closingChild) return
+    setClosingChild(c.session_id)
+    try {
+      const res = await api.kill(c.host, c.session_id)
+      toast.success(`Closed ${res.name || sessionTitle(c)}`)
+      p.onChildClosed?.()
+    } catch (err) {
+      toast.error('Close failed', { description: sessionErrorMessage(err) })
+    } finally {
+      setClosingChild(null)
+    }
+  }
+
   const s = p.session
   const { title } = useSessionTitle(s, `${p.host}/${p.id}`)
   const attachCmd = sessionAttachCommand(s)
@@ -241,6 +265,39 @@ export function DetailsPanel(p: DetailsPanelProps & { variant: 'drawer' | 'panel
           ) : null}
 
           <BriefSection {...p.brief} desktop={panel} cancelEditRef={p.cancelEditRef} />
+
+          {p.delegated && p.delegated.length > 0 ? (
+            <Section title={`Delegated (${p.delegated.length})`}>
+              <div className="py-1">
+                {p.delegated.map((c) => (
+                  <div key={`${c.host}/${c.session_id}`} className="flex min-h-11 items-center justify-between gap-2 py-0.5">
+                    <Link
+                      href={sessionHref(c)}
+                      onClick={() => onOpenChange(false)}
+                      className="flex min-w-0 flex-1 items-center gap-2 rounded-lg px-1 py-1.5 hover:bg-muted/60"
+                    >
+                      <StatusDot status={c.status} className="size-2.5 shrink-0" />
+                      <span className="min-w-0 truncate text-sm">{sessionTitle(c)}</span>
+                      {c.harness && c.harness !== 'claude' ? (
+                        <span className="shrink-0 text-xs text-primary">{harnessLabel(c.harness)}</span>
+                      ) : null}
+                    </Link>
+                    <Button
+                      variant="ghost"
+                      size="icon"
+                      aria-label={`Close ${sessionTitle(c)}`}
+                      title="Close this delegated session"
+                      disabled={closingChild === c.session_id}
+                      onClick={() => closeChild(c)}
+                      className="size-9 shrink-0 rounded-lg text-muted-foreground hover:text-destructive"
+                    >
+                      {closingChild === c.session_id ? <Loader2Icon className="animate-spin" /> : <PowerIcon />}
+                    </Button>
+                  </div>
+                ))}
+              </div>
+            </Section>
+          ) : null}
 
           <Section title="View">
             <div className="py-2">

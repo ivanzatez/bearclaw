@@ -13,7 +13,7 @@ import { openTitleEditor, useSessionTitle } from '@/hooks/useTitles'
 import { STATUS_TEXT } from '@/lib/styles'
 import { relTime, sessionSubtitle, shortCwd } from '@/lib/format'
 import { harnessLabel, sessionHarness } from '@/lib/harness'
-import { sessionHref, statusLabel, statusMeta } from '@/lib/sessions'
+import { delegatedStatus, sessionHref, statusLabel, statusMeta } from '@/lib/sessions'
 import { sessionKey } from '@/lib/shortcuts'
 import { echoesTitle } from '@/lib/title'
 import { cn } from '@/lib/utils'
@@ -64,6 +64,15 @@ export function SessionRow({ session: s, now, selected, cursor }: SessionRowProp
         <StatusDot status={s.status} />
         <EditableTitle session={s} scope="row" className="text-[0.9375rem] font-bold" />
         <HostBadge host={s.host} />
+        {s.delegated?.length ? (
+          <span
+            className={cn(chip, 'shrink-0 gap-1 border-border text-muted-foreground')}
+            title={`${s.delegated.length} delegated session${s.delegated.length > 1 ? 's' : ''} — open to see them`}
+          >
+            <StatusDot status={delegatedStatus(s.delegated)} className="size-2" />
+            <span className="tabular-nums">⤷ {s.delegated.length}</span>
+          </span>
+        ) : null}
         <span className={cn('max-w-[45%] shrink-0 truncate text-xs', STATUS_TEXT[meta.key])}>{statusLabel(s)}</span>
       </div>
       {subtitle ? <p className="mt-1 line-clamp-2 text-[0.8125rem] break-words text-muted-foreground">{subtitle}</p> : null}

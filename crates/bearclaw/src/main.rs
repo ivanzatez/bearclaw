@@ -115,6 +115,9 @@ enum Commands {
         /// Every configured host, in parallel
         #[arg(long, short = 'a')]
         all_hosts: bool,
+        /// Omit sessions delegated from another running session (they group under it)
+        #[arg(long)]
+        hide_delegated: bool,
     },
 
     /// Read what a session is currently showing
@@ -1013,6 +1016,7 @@ fn default_command() -> Commands {
         Commands::List {
             json: false,
             all_hosts: false,
+            hide_delegated: false,
         }
     }
 }
@@ -1147,11 +1151,15 @@ set one with: bearclaw config set hosts.{h}.ssh <alias>"
     }
 
     match command {
-        Commands::List { json, all_hosts } => {
+        Commands::List {
+            json,
+            all_hosts,
+            hide_delegated,
+        } => {
             if all_hosts {
                 host_cmds::list_all_hosts(json)?;
             } else {
-                commands::list(json)?;
+                commands::list(json, hide_delegated)?;
             }
         }
         Commands::Peek { target, lines } => commands::peek(&target, lines)?,
