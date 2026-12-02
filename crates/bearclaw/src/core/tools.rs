@@ -57,8 +57,43 @@ fn fallback_dirs() -> Vec<PathBuf> {
         dirs.push(home.join(".local/bin"));
         dirs.push(home.join(".cargo/bin"));
         dirs.push(home.join("bin"));
+        // Tools installed with a Node version manager (codex is a global npm package) live in a
+        // per-version bin dir that a non-login shell — tmux, launchd, a job runner — never has on
+        // PATH. Add every nvm Node's bin (and Volta / asdf shims) so they resolve regardless.
+        dirs.extend(node_manager_bin_dirs(&home));
     }
     dirs
+}
+
+/// `bin` directories of Node version managers, so a globally-installed CLI (`codex`, `pi`) is
+/// found even when the shell that started bearclaw never sourced the manager. nvm keeps one bin
+/// per installed Node (`~/.nvm/versions/node/<v>/bin`), newest first; Volta and asdf use shims.
+fn node_manager_bin_dirs(home: &Path) -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    // nvm roots: `$NVM_DIR` (a custom location) and the default `~/.nvm`, deduped.
+    let mut roots = vec![home.join(".nvm")];
+    if let Some(dir) = std::env::var_os("NVM_DIR").filter(|p| !p.is_empty()) {
+        let dir = PathBuf::from(dir);
+        if !roots.contains(&dir) {
+            roots.push(dir);
+        }
+    }
+    for root in roots {
+        if let Ok(entries) = std::fs::read_dir(root.join("versions/node")) {
+            let mut versions: Vec<PathBuf> = entries
+                .flatten()
+                .map(|e| e.path())
+                .filter(|p| p.is_dir())
+                .collect();
+            // Newest-looking version first (so a CLI present under several Nodes resolves to the
+            // latest). A plain name sort is enough to find it; it need not be true semver order.
+            versions.sort_by(|a, b| b.file_name().cmp(&a.file_name()));
+            out.extend(versions.into_iter().map(|v| v.join("bin")));
+        }
+    }
+    out.push(home.join(".volta/bin"));
+    out.push(home.join(".asdf/shims"));
+    out
 }
 
 /// `$PATH` with the fallback dirs appended — for a child that itself looks things up
@@ -379,6 +414,25 @@ mod tests {
             without_model_env("claude --dangerously-skip-permissions"),
             "env -u ANTHROPIC_MODEL claude --dangerously-skip-permissions"
         );
+    }
+
+    #[test]
+    fn node_manager_dirs_list_each_nvm_node_newest_first() {
+        let home = tempfile::tempdir().unwrap();
+        for v in ["v20.19.0", "v24.9.0", "v22.4.0"] {
+            std::fs::create_dir_all(home.path().join(".nvm/versions/node").join(v).join("bin"))
+                .unwrap();
+        }
+        let dirs = node_manager_bin_dirs(home.path());
+        let nvm: Vec<_> = dirs
+            .iter()
+            .filter(|d| d.starts_with(home.path().join(".nvm")))
+            .map(|d| d.to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(nvm.len(), 3);
+        assert!(nvm[0].contains("v24.9.0"), "newest node first: {nvm:?}");
+        assert!(dirs.iter().any(|d| d.ends_with(".volta/bin")));
+        assert!(dirs.iter().any(|d| d.ends_with(".asdf/shims")));
     }
 
     #[test]

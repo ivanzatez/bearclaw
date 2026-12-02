@@ -13,6 +13,7 @@ pub mod qa;
 pub mod reminders;
 pub mod session;
 pub mod settings;
+pub mod spawn_form;
 pub mod tasks;
 pub mod usage;
 
@@ -249,6 +250,11 @@ pub struct CardStat {
     pub pr_waiting: Option<usize>,
     pub usage_session: Option<f64>,
     pub usage_week: Option<f64>,
+    /// Codex is set up on this machine (show its line on the card, Anthropic vs Codex).
+    pub codex: bool,
+    /// Codex's 5-hour / weekly used-percent; `None` = Codex reported no data for that window.
+    pub codex_short: Option<f64>,
+    pub codex_week: Option<f64>,
 }
 
 pub trait View {

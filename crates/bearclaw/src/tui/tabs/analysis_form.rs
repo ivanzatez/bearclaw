@@ -13,6 +13,7 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Borders, Paragraph};
 
 use crate::core::analysis::{self, Freq};
+use crate::core::harness::{self, Harness, ModelOption};
 use crate::core::jobs::{self, Job, PromptSrc};
 use crate::core::tools;
 
@@ -37,6 +38,7 @@ enum F {
     Hour,
     Minute,
     Cron,
+    Harness,
     Model,
     Dir,
     Enabled,
@@ -54,7 +56,11 @@ pub struct AnalysisForm {
     hour: u32,
     minute: u32,
     cron: String,
-    model: String,
+    /// Installed harnesses and their model pickers (Claude always present, first). `←/→` on the
+    /// Harness and Model fields step these; a saved model that is no longer listed is added back.
+    harnesses: Vec<(Harness, Vec<ModelOption>)>,
+    harness_idx: usize,
+    model_idx: usize,
     dir: String,
     enabled: bool,
     prompt_file: String,
@@ -75,7 +81,9 @@ impl AnalysisForm {
             hour: 9,
             minute: 0,
             cron: String::new(),
-            model: String::new(),
+            harnesses: harness::offered(),
+            harness_idx: 0,
+            model_idx: 0,
             dir,
             enabled: true,
             prompt_file: String::new(),
@@ -89,7 +97,7 @@ impl AnalysisForm {
         let mut f = AnalysisForm::new(job.dir.clone());
         f.original = Some(job.name.clone());
         f.name = job.name.clone();
-        f.model = job.model.clone().unwrap_or_default();
+        f.seed_harness(job.harness, job.model.as_deref());
         f.enabled = job.enabled;
         f.prompt_file = match &job.prompt {
             PromptSrc::File(p) => p.clone(),
@@ -115,6 +123,44 @@ impl AnalysisForm {
         f
     }
 
+    /// Point the harness/model pickers at a saved `(harness, model)`, adding the model back to the
+    /// list when it is no longer among the offered ones (a renamed or pinned id).
+    fn seed_harness(&mut self, harness: Harness, model: Option<&str>) {
+        self.harness_idx = self
+            .harnesses
+            .iter()
+            .position(|(h, _)| *h == harness)
+            .unwrap_or(0);
+        let model = model.unwrap_or("").trim();
+        let models = &mut self.harnesses[self.harness_idx].1;
+        self.model_idx = match models.iter().position(|m| m.id == model) {
+            Some(i) => i,
+            None if !model.is_empty() => {
+                models.push(ModelOption {
+                    id: model.into(),
+                    label: model.into(),
+                });
+                models.len() - 1
+            }
+            None => 0,
+        };
+    }
+
+    fn cur_models(&self) -> &[ModelOption] {
+        &self.harnesses[self.harness_idx.min(self.harnesses.len() - 1)].1
+    }
+
+    fn cur_harness(&self) -> Harness {
+        self.harnesses[self.harness_idx.min(self.harnesses.len() - 1)].0
+    }
+
+    fn cur_model_id(&self) -> String {
+        let ms = self.cur_models();
+        ms.get(self.model_idx.min(ms.len().saturating_sub(1)))
+            .map(|m| m.id.clone())
+            .unwrap_or_default()
+    }
+
     fn fields(&self) -> Vec<F> {
         let mut v = Vec::new();
         if self.original.is_none() {
@@ -129,6 +175,10 @@ impl AnalysisForm {
             v.push(F::Minute);
         } else {
             v.push(F::Cron);
+        }
+        // The Harness field only appears when more than one agent is installed.
+        if self.harnesses.len() > 1 {
+            v.push(F::Harness);
         }
         v.extend([F::Model, F::Dir, F::Enabled, F::Prompt, F::Save]);
         v
@@ -149,7 +199,6 @@ impl AnalysisForm {
         match f {
             F::Name => Some(&mut self.name),
             F::Cron => Some(&mut self.cron),
-            F::Model => Some(&mut self.model),
             F::Dir => Some(&mut self.dir),
             _ => None,
         }
@@ -176,11 +225,12 @@ impl AnalysisForm {
         } else {
             self.cron.trim().to_string()
         };
-        let model = Some(self.model.clone()).filter(|m| !m.trim().is_empty());
+        let model = Some(self.cur_model_id()).filter(|m| !m.trim().is_empty());
         match analysis::save(&analysis::SaveSpec {
             name: name.clone(),
             schedule,
             dir: self.dir.clone(),
+            harness: self.cur_harness(),
             model,
             enabled: self.enabled,
             prompt: None,
@@ -242,7 +292,7 @@ impl AnalysisForm {
                 let right = k.code == KeyCode::Right;
                 self.adjust(here, right);
             }
-            KeyCode::Char(' ') if !matches!(here, F::Name | F::Cron | F::Model | F::Dir) => {
+            KeyCode::Char(' ') if !matches!(here, F::Name | F::Cron | F::Dir) => {
                 self.adjust(here, true);
             }
             KeyCode::Char(c) => {
@@ -282,6 +332,16 @@ impl AnalysisForm {
             },
             F::Hour => self.hour = step(self.hour, 24, 1),
             F::Minute => self.minute = step(self.minute, 60, 5),
+            F::Harness => {
+                let n = self.harnesses.len() as u32;
+                self.harness_idx = step(self.harness_idx as u32, n, 1) as usize;
+                // Keep the same model when the new harness also offers it, else its default.
+                self.model_idx = 0;
+            }
+            F::Model => {
+                let n = self.cur_models().len().max(1) as u32;
+                self.model_idx = step(self.model_idx as u32, n, 1) as usize;
+            }
             F::Enabled => self.enabled = !self.enabled,
             _ => {}
         }
@@ -344,13 +404,22 @@ impl AnalysisForm {
             F::Hour => ("Hour", format!("{:02}", self.hour)),
             F::Minute => ("Minute", format!("{:02}", self.minute)),
             F::Cron => ("Schedule (cron)", self.cron.clone()),
+            F::Harness => ("Agent", self.cur_harness().label().to_string()),
             F::Model => (
                 "Model",
-                if self.model.trim().is_empty() {
-                    "(account default)".into()
-                } else {
-                    self.model.clone()
-                },
+                self.cur_models()
+                    .get(
+                        self.model_idx
+                            .min(self.cur_models().len().saturating_sub(1)),
+                    )
+                    .map(|m| {
+                        if m.id.is_empty() {
+                            "Default".into()
+                        } else {
+                            m.label.clone()
+                        }
+                    })
+                    .unwrap_or_else(|| "Default".into()),
             ),
             F::Dir => ("Directory", self.dir.clone()),
             F::Enabled => (
@@ -365,7 +434,7 @@ impl AnalysisForm {
             F::Save => ("", "[ Save ]  (ctrl+s)".into()),
         };
         let marker = if selected { "▸ " } else { "  " };
-        let is_text = matches!(f, F::Name | F::Cron | F::Model | F::Dir);
+        let is_text = matches!(f, F::Name | F::Cron | F::Dir);
         let value_span = if selected && is_text {
             format!("{value}▏")
         } else {

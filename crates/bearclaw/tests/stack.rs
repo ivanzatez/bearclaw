@@ -130,7 +130,7 @@ fn ensure_creates_once_with_the_skeleton() {
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        let mode = std::fs::metadata(&path).unwrap().permissions().mode();
+        let mode = std::fs::metadata(path).unwrap().permissions().mode();
         assert_eq!(mode & 0o777, 0o600);
         let dmode = std::fs::metadata(t.env.path("stacks"))
             .unwrap()

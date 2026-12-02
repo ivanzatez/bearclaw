@@ -9,6 +9,7 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
+use crate::core::harness::Harness;
 use crate::core::jobs::{self, Cron, Job, JobState, Run};
 use crate::core::{config, tools};
 use crate::error::{Error, Result};
@@ -173,10 +174,21 @@ pub struct SaveSpec {
     /// A 5-field cron (build it with [`build_cron`]).
     pub schedule: String,
     pub dir: String,
+    /// Which coding agent runs the analysis.
+    pub harness: Harness,
     pub model: Option<String>,
     pub enabled: bool,
     /// The prompt text to write to the prompt file; `None` leaves the file as it is (create empty if missing).
     pub prompt: Option<String>,
+}
+
+/// Is `cmd` one of the unattended launchers bearclaw itself writes for an analysis (so changing the
+/// harness may replace it), as opposed to a launcher the user set by hand (which is left alone)?
+fn is_default_command(cmd: Option<&str>) -> bool {
+    let Some(cmd) = cmd.map(str::trim) else {
+        return true; // no command yet — a new analysis gets the harness's default
+    };
+    Harness::ALL.iter().any(|h| h.unattended_command() == cmd)
 }
 
 fn write_prompt(prompt_file: &str, text: Option<&str>) -> Result<()> {
@@ -230,9 +242,22 @@ pub fn save(spec: &SaveSpec) -> Result<()> {
         }
     }
     o.insert("enabled".into(), json!(spec.enabled));
-    // An analysis runs unattended: a new one needs a launcher that won't stop on a permission prompt.
-    o.entry("command")
-        .or_insert_with(|| json!("claude --dangerously-skip-permissions"));
+    // Record the harness (Claude is the default, so it is left implicit — existing analyses stay
+    // untouched). `jobs tick` reads this to spawn the right agent.
+    match spec.harness {
+        Harness::Claude => {
+            o.remove("harness");
+        }
+        h => {
+            o.insert("harness".into(), json!(h.id()));
+        }
+    }
+    // An analysis runs unattended: it needs a launcher that won't stop on a permission/approval
+    // prompt. Pick the one for this harness, but never clobber a command the user set by hand.
+    let cur = o.get("command").and_then(Value::as_str).map(String::from);
+    if is_default_command(cur.as_deref()) {
+        o.insert("command".into(), json!(spec.harness.unattended_command()));
+    }
     write_prompt(&prompt_file, spec.prompt.as_deref())?;
     config::patch(&format!("jobs.{}", spec.name), Value::Object(o.clone()))
 }
@@ -270,6 +295,26 @@ mod tests {
         // A newer reported run makes it unread again.
         st.runs.push(reported("r3"));
         assert!(unread("a", &st, &seen));
+    }
+
+    #[test]
+    fn harness_defaults_are_recognised_but_custom_launchers_are_kept() {
+        // bearclaw's own unattended launchers — replaceable when the harness changes.
+        assert!(is_default_command(None));
+        assert!(is_default_command(Some(
+            "claude --dangerously-skip-permissions"
+        )));
+        assert!(is_default_command(Some(
+            "  codex --dangerously-bypass-approvals-and-sandbox  "
+        )));
+        // A launcher the user set by hand — never clobbered.
+        assert!(!is_default_command(Some("claude --model opus")));
+        assert!(!is_default_command(Some("my-codex-wrapper")));
+        // Each harness maps to a launcher that won't stop on a prompt.
+        assert_eq!(
+            Harness::Codex.unattended_command(),
+            "codex --dangerously-bypass-approvals-and-sandbox"
+        );
     }
 
     #[test]

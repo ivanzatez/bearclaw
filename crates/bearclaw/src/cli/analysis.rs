@@ -29,6 +29,9 @@ pub enum AnalysisAction {
         schedule: String,
         #[arg(long)]
         dir: String,
+        /// Which coding agent runs it: claude (default), codex or pi
+        #[arg(long)]
+        harness: Option<String>,
         #[arg(long)]
         model: Option<String>,
         /// Paused? (default: enabled)
@@ -69,6 +72,7 @@ fn analysis_json(j: &Job, st: &jobs::JobState, seen: &analysis::Seen, rows: &[Se
         "scheduleText": j.cron.describe(),
         "enabled": j.enabled,
         "dir": j.dir,
+        "harness": j.harness.id(),
         "model": j.model,
         "promptFile": prompt_file,
         "prompt": prompt,
@@ -142,6 +146,7 @@ pub fn run(action: Option<AnalysisAction>) -> Result<()> {
             name,
             schedule,
             dir,
+            harness,
             model,
             disabled,
             prompt_stdin,
@@ -153,10 +158,16 @@ pub fn run(action: Option<AnalysisAction>) -> Result<()> {
             } else {
                 None
             };
+            let harness = match harness.as_deref().map(str::trim).filter(|h| !h.is_empty()) {
+                Some(h) => crate::core::harness::Harness::parse(h)
+                    .ok_or_else(|| crate::error::Error::Other(format!("unknown harness `{h}`")))?,
+                None => crate::core::harness::Harness::Claude,
+            };
             analysis::save(&analysis::SaveSpec {
                 name: name.clone(),
                 schedule,
                 dir,
+                harness,
                 model,
                 enabled: !disabled,
                 prompt,

@@ -3,7 +3,7 @@
 use chrono::{DateTime, Local, Utc};
 use colored::Colorize;
 
-use crate::core::usage::{self, Limit, Usage};
+use crate::core::usage::{self, CodexUsage, Limit, Usage};
 use crate::error::{Error, Result};
 
 const BAR: usize = 20;
@@ -77,7 +77,57 @@ fn render(u: &Usage, now: DateTime<Utc>) -> String {
             .yellow()
         ));
     }
+    if let Some(c) = &u.codex {
+        out.push('\n');
+        out.push_str(&render_codex(c, now));
+    }
     out
+}
+
+/// The Codex section — its own account's limits, read from Codex's session logs. A window Codex
+/// hasn't reported shows "no data" rather than a guess.
+fn render_codex(c: &CodexUsage, now: DateTime<Utc>) -> String {
+    let mut out = String::new();
+    out.push_str(&format!(
+        "{}{}\n",
+        "Codex usage".bold(),
+        c.plan
+            .as_deref()
+            .map(|p| format!(" — {p}"))
+            .unwrap_or_default()
+    ));
+    let width = "Weekly".len();
+    for (label, win) in [("5h", &c.short), ("Weekly", &c.weekly)] {
+        match win {
+            Some(w) => out.push_str(&format!(
+                "  {:<width$}  {}  {:>4}  {}\n",
+                label,
+                codex_bar(w.percent),
+                format!("{:.0}%", w.percent),
+                w.resets_at
+                    .as_deref()
+                    .and_then(|r| resets(r, now))
+                    .unwrap_or_default()
+                    .dimmed(),
+            )),
+            None => out.push_str(&format!("  {:<width$}  {}\n", label, "no data".dimmed())),
+        }
+    }
+    out
+}
+
+fn codex_bar(percent: f64) -> String {
+    let filled = ((percent / 100.0) * BAR as f64)
+        .round()
+        .clamp(0.0, BAR as f64) as usize;
+    let s = format!("{}{}", "█".repeat(filled), "░".repeat(BAR - filled));
+    if percent >= 90.0 {
+        s.red().to_string()
+    } else if percent >= 70.0 {
+        s.yellow().to_string()
+    } else {
+        s.green().to_string()
+    }
 }
 
 fn bar(l: &Limit) -> String {

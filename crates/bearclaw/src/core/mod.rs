@@ -22,6 +22,7 @@ pub mod qa;
 pub mod reminders;
 pub mod repos;
 pub mod snapshot;
+pub mod spawn_pref;
 pub mod stack;
 pub mod sticky;
 pub mod tbpr;

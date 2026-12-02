@@ -709,7 +709,7 @@ test('analysis route lists through the CLI and acks', async (t) => {
   assert.equal((await post(`${base}/api/hosts/solo/analysis`, { op: 'save', name: 'ok', schedule: '  ', dir: '/d' })).status, 400);
   assert.equal((await post(`${base}/api/hosts/solo/analysis`, { op: 'save', name: 'ok', schedule: '0 10 * * 1', dir: '', prompt: 'p' })).status, 400);
   assert.equal((await post(`${base}/api/hosts/solo/analysis`, { op: 'save', name: 'ok', schedule: '0 10 * * 1', dir: '/d', model: 'opus', enabled: false, prompt: 'do it' })).status, 200);
-  assert.deepEqual(host.calls.find((c) => c[0] === 'analysisSave')[1], { name: 'ok', schedule: '0 10 * * 1', dir: '/d', model: 'opus', enabled: false, prompt: 'do it' });
+  assert.deepEqual(host.calls.find((c) => c[0] === 'analysisSave')[1], { name: 'ok', schedule: '0 10 * * 1', dir: '/d', harness: null, model: 'opus', enabled: false, prompt: 'do it' });
 });
 
 test('the CLI wrapper for analysis runs --local analysis commands', async () => {

@@ -80,7 +80,27 @@ impl Harness {
         configured
             .map(|c| c.trim().to_string())
             .filter(|c| !c.is_empty())
-            .unwrap_or_else(|| self.id().to_string())
+            .unwrap_or_else(|| match self {
+                // Claude keeps the bare name (its wrapper is the configured `claude`).
+                Harness::Claude => self.id().to_string(),
+                // Resolve the bare name against PATH *and* the usual install dirs (nvm Node bins
+                // included), so the launcher still works in a pane whose shell never sourced nvm
+                // — tmux, launchd, a job runner. Falls back to the bare name when not found.
+                _ => crate::core::tools::resolve_binary(self.id(), None),
+            })
+    }
+
+    /// The launcher for an *unattended* job (an analysis): the bare command plus whatever flag
+    /// lets it run without stopping on a permission/approval prompt. Kept as the bare name (not a
+    /// resolved path) so it stays portable in the config and across Node upgrades — the job runner
+    /// types it into a pane whose shell has sourced the profile. Claude keeps the literal it has
+    /// always written so existing analyses are unchanged.
+    pub fn unattended_command(self) -> String {
+        match self {
+            Harness::Claude => "claude --dangerously-skip-permissions".into(),
+            Harness::Codex => "codex --dangerously-bypass-approvals-and-sandbox".into(),
+            Harness::Pi => "pi".into(),
+        }
     }
 
     /// Whether the launcher takes `-n <name>` for the session's display name.
@@ -174,8 +194,21 @@ pub fn pi_home() -> PathBuf {
         })
 }
 
-/// Codex's picker: the listed models of its own cache (`models_cache.json`, in its
-/// priority order), after the default — labelled with `model` from `config.toml`.
+/// A couple of current Codex models, used only until its own cache exists (a fresh install — or
+/// any login Codex has not run under yet — writes `models_cache.json` on first use, and that live
+/// list then overrides this). Codex's model lineup moves fast, so this stays short; the picker
+/// always keeps "Default" (no `--model`), which is never wrong whatever the latest models are.
+fn codex_model_fallback() -> Vec<ModelOption> {
+    vec![
+        opt("gpt-6.2-sol", "GPT-6.2-Sol"),
+        opt("gpt-6.2-astra", "GPT-6.2-Astra"),
+    ]
+}
+
+/// Codex's picker: the listed models of its own cache (`models_cache.json`, in its priority
+/// order), after the default — labelled with `model` from `config.toml`. Before Codex has written
+/// a cache, a short built-in list ([`codex_model_fallback`]) stands in so the picker still offers
+/// real models.
 pub fn codex_models(home: &Path) -> Vec<ModelOption> {
     let default = std::fs::read_to_string(home.join("config.toml"))
         .ok()
@@ -207,7 +240,11 @@ pub fn codex_models(home: &Path) -> Vec<ModelOption> {
         })
         .collect();
     models.sort_by_key(|(p, _)| *p);
-    out.extend(models.into_iter().map(|(_, m)| m));
+    if models.is_empty() {
+        out.extend(codex_model_fallback());
+    } else {
+        out.extend(models.into_iter().map(|(_, m)| m));
+    }
     out
 }
 
@@ -303,6 +340,23 @@ pub struct HarnessInfo {
     /// Its first word resolves to an executable (PATH, the usual install dirs).
     pub installed: bool,
     pub models: Vec<ModelOption>,
+}
+
+/// The installed harnesses and their model pickers, for the TUI's `c` / analysis / review pickers.
+/// Claude is always present and first, so a picker is never empty. Kept cheap — it runs on the UI
+/// thread: Claude's list is static, Codex's is read from its cache on disk, and pi shows only its
+/// default here (its live `--list-models` is a subprocess the off-thread web picker runs instead).
+pub fn offered() -> Vec<(Harness, Vec<ModelOption>)> {
+    let models = |h: Harness| match h {
+        Harness::Claude => claude_models(),
+        Harness::Codex => codex_models(&codex_home()),
+        Harness::Pi => vec![opt("", "Default")],
+    };
+    Harness::ALL
+        .iter()
+        .filter(|&&h| h == Harness::Claude || info(h, false).installed)
+        .map(|&h| (h, models(h)))
+        .collect()
 }
 
 pub fn info(h: Harness, with_models: bool) -> HarnessInfo {
@@ -760,7 +814,7 @@ pub struct State {
 }
 
 /// The last `max` bytes of a file, starting at a line boundary.
-fn tail(path: &Path, max: u64) -> Option<String> {
+pub(crate) fn tail(path: &Path, max: u64) -> Option<String> {
     let mut f = std::fs::File::open(path).ok()?;
     let len = f.metadata().ok()?.len();
     let start = len.saturating_sub(max);
@@ -977,6 +1031,51 @@ pub fn first_prompt(h: Harness, path: &Path) -> Option<String> {
 
 fn is_codex_context(t: &str) -> bool {
     t.starts_with('<') || t.starts_with("# AGENTS.md")
+}
+
+/// The session's final answer: the text of the last assistant message in the transcript. Covers
+/// Codex and pi (for Claude the caller uses `context::last_assistant_text`). Read from the tail —
+/// the answer sits at the end even in a long transcript — so an enormous rollout is not re-read in
+/// full. `None` while the session has produced no assistant message yet.
+pub fn last_answer(h: Harness, path: &Path) -> Option<String> {
+    let text = tail(path, 2 * 1024 * 1024)?;
+    last_answer_in(h, &text)
+}
+
+fn last_answer_in(h: Harness, text: &str) -> Option<String> {
+    for line in text.lines().rev() {
+        if !line.contains("\"assistant\"") {
+            continue;
+        }
+        let Ok(v) = serde_json::from_str::<Value>(line) else {
+            continue;
+        };
+        let content = match h {
+            Harness::Codex => {
+                let p = v.get("payload");
+                let ok = v.get("type").and_then(Value::as_str) == Some("response_item")
+                    && p.and_then(|p| p.get("type")).and_then(Value::as_str) == Some("message")
+                    && p.and_then(|p| p.get("role")).and_then(Value::as_str) == Some("assistant");
+                if !ok {
+                    continue;
+                }
+                p.and_then(|p| p.get("content"))
+            }
+            Harness::Pi => {
+                let m = v.get("message");
+                if m.and_then(|m| m.get("role")).and_then(Value::as_str) != Some("assistant") {
+                    continue;
+                }
+                m.and_then(|m| m.get("content"))
+            }
+            Harness::Claude => return None,
+        };
+        let answer = content_text(content).trim().to_string();
+        if !answer.is_empty() {
+            return Some(answer);
+        }
+    }
+    None
 }
 
 /// The text parts of a message `content` (a string or a list of parts).
@@ -1230,6 +1329,75 @@ mod tests {
         assert_eq!(
             first_prompt(Harness::Codex, &cf).as_deref(),
             Some("reply pong")
+        );
+    }
+
+    #[test]
+    fn last_answer_reads_the_final_assistant_message() {
+        let dir = tempfile::tempdir().unwrap();
+        let cx = dir.path().join("codex.jsonl");
+        std::fs::write(
+            &cx,
+            concat!(
+                r#"{"type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"text","text":"do it"}]}}"#,
+                "\n",
+                r#"{"type":"response_item","payload":{"type":"message","role":"assistant","content":[{"type":"text","text":"first"}]}}"#,
+                "\n",
+                r#"{"type":"response_item","payload":{"type":"message","role":"assistant","content":[{"type":"text","text":"done: the answer"}]}}"#,
+                "\n"
+            ),
+        )
+        .unwrap();
+        assert_eq!(
+            last_answer(Harness::Codex, &cx).as_deref(),
+            Some("done: the answer")
+        );
+        let pi = dir.path().join("pi.jsonl");
+        std::fs::write(
+            &pi,
+            concat!(
+                r#"{"type":"message","message":{"role":"assistant","content":[{"type":"text","text":"old"}]}}"#,
+                "\n",
+                r#"{"type":"message","message":{"role":"user","content":[{"type":"text","text":"more"}]}}"#,
+                "\n",
+                r#"{"type":"message","message":{"role":"assistant","content":[{"type":"text","text":"pi answer"}]}}"#,
+                "\n"
+            ),
+        )
+        .unwrap();
+        assert_eq!(last_answer(Harness::Pi, &pi).as_deref(), Some("pi answer"));
+        // An empty transcript has no answer yet.
+        let empty = dir.path().join("empty.jsonl");
+        std::fs::write(&empty, "").unwrap();
+        assert_eq!(last_answer(Harness::Codex, &empty), None);
+    }
+
+    #[test]
+    fn codex_models_fall_back_then_defer_to_the_cache() {
+        let dir = tempfile::tempdir().unwrap();
+        // No cache yet: Default, then the built-in fallback list.
+        let m = codex_models(dir.path());
+        assert_eq!(m[0].id, "");
+        assert_eq!(m[0].label, "Default");
+        assert!(m.iter().any(|o| !o.id.is_empty()), "fallback offers models");
+        assert!(m.len() >= 2);
+        // A config default is shown on the Default row.
+        std::fs::write(dir.path().join("config.toml"), "model = \"gpt-6.2-sol\"\n").unwrap();
+        assert_eq!(codex_models(dir.path())[0].label, "Default (gpt-6.2-sol)");
+        // Once Codex writes a cache, its listed models replace the fallback (priority order).
+        std::fs::write(
+            dir.path().join("models_cache.json"),
+            r#"{"models":[
+                {"slug":"gpt-x","display_name":"GPT X","visibility":"list","priority":2},
+                {"slug":"gpt-a","display_name":"GPT A","visibility":"list","priority":1},
+                {"slug":"hidden","display_name":"Hidden","visibility":"hidden","priority":0}
+            ]}"#,
+        )
+        .unwrap();
+        let m = codex_models(dir.path());
+        assert_eq!(
+            m.iter().map(|o| o.id.as_str()).collect::<Vec<_>>(),
+            ["", "gpt-a", "gpt-x"]
         );
     }
 

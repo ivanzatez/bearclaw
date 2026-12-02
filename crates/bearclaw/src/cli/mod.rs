@@ -6,6 +6,7 @@ pub mod brief;
 pub mod claw;
 pub mod commands;
 pub mod config_cmd;
+pub mod delegate;
 pub mod group;
 pub mod hosts;
 pub mod init;

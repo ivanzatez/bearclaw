@@ -57,10 +57,19 @@ fn review_name(p: &Pr) -> String {
 }
 
 /// Start a review session in the background: in the directory every session starts in, named
-/// `name`, with `prompt` first. Its tmux session, or why not.
+/// `name`, with `prompt` first, on the agent and model last chosen in the `c` picker (so the one
+/// "harness + model" choice carries over to reviews). Its tmux session, or why not.
 fn start_review(prompt: &str, name: &str) -> Result<String, String> {
     let dir = crate::core::tools::expand_tilde(&crate::tui::watch::default_session_dir());
-    crate::tui::watch::start_claude(&dir, Some(prompt), Some(name))
+    let harness = crate::core::spawn_pref::last_harness();
+    let model = crate::core::spawn_pref::last_model(harness);
+    crate::tui::watch::start_session(
+        &dir,
+        Some(prompt),
+        Some(name),
+        harness,
+        Some(model.as_str()).filter(|m| !m.trim().is_empty()),
+    )
 }
 
 /// What a card's bottom edge says about the PR's review session.

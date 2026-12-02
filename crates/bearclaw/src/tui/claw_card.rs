@@ -126,10 +126,22 @@ pub fn render(f: &mut Frame, area: Rect, s: &Stats) {
         None => sessions,
     };
     let usage = match (s.stat.usage_session, s.stat.usage_week) {
-        (Some(a), Some(b)) => format!("{a:.0}% session · {b:.0}% week"),
-        (Some(a), None) => format!("{a:.0}% session"),
+        (Some(a), Some(b)) => format!("{a:.0}% 5h · {b:.0}% week"),
+        (Some(a), None) => format!("{a:.0}% 5h"),
         _ => "…".into(),
     };
+    // Codex's own limits, shown separately (Anthropic vs Codex), when Codex is set up here.
+    let pct = |p: Option<f64>| {
+        p.map(|v| format!("{v:.0}%"))
+            .unwrap_or_else(|| "n/a".into())
+    };
+    let codex = s.stat.codex.then(|| {
+        format!(
+            "{} 5h · {} week",
+            pct(s.stat.codex_short),
+            pct(s.stat.codex_week)
+        )
+    });
 
     let mut lines = sprite_lines();
     lines.push(Line::default());
@@ -147,7 +159,10 @@ pub fn render(f: &mut Frame, area: Rect, s: &Stats) {
     ));
     lines.push(info("Waiting on you", waiting));
     lines.push(info("Todo", format!("{} in progress", s.todo_doing)));
-    lines.push(info("Usage", usage));
+    lines.push(info("Claude", usage));
+    if let Some(codex) = codex {
+        lines.push(info("Codex", codex));
+    }
     lines.push(info("Memory", format!("{} notes", s.brain_notes)));
     lines.push(Line::default());
     lines.push(palette_bar());

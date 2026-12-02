@@ -20,12 +20,21 @@ test('clawStats counts sessions without Claw, PRs waiting on you, and usage', ()
     waiting: 1,
     prWaiting: 2,
     todo: 4,
-    usage: '34% session · 61% week',
+    usage: '34% 5h · 61% week',
+    codex: null,
     brain: 15,
   })
 })
 
+test('clawStats shows Codex limits, with no-data windows as n/a', () => {
+  const usage = {
+    limits: [{ group: 'session', percent: 9, active: true }],
+    codex: { plan: 'self_serve_business_prolite', short: null, weekly: { percent: 7, resets_at: null, window_minutes: 10080 }, fetched_at: null },
+  } as unknown as UsageResponse
+  expect(clawStats({ bearclaw, prs: null, usage, todo: null, brain: null }).codex).toBe('n/a 5h · 7% week')
+})
+
 test('clawStats leaves what is not loaded unknown', () => {
   const s = clawStats({ bearclaw: null, prs: null, usage: null, todo: null, brain: null })
-  expect(s).toMatchObject({ sessions: 0, prWaiting: null, usage: null, todo: null, brain: null })
+  expect(s).toMatchObject({ sessions: 0, prWaiting: null, usage: null, codex: null, todo: null, brain: null })
 })

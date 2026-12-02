@@ -6,6 +6,7 @@ import { useLocation } from 'wouter'
 import { ApiError, api } from '@/api/client'
 import type { PullRequest, Session } from '@/api/types'
 import { watchForSpawned } from '@/api/spawnWatch'
+import { useHarnessModel } from '@/components/HarnessModelPicker'
 import { HostDot } from '@/components/HostBadge'
 import { PrSessionLink } from '@/components/PrChip'
 import { PrMention } from '@/components/PrMention'
@@ -48,6 +49,7 @@ export function PrDialog({
   const [, navigate] = useLocation()
   const { bearclaw, applyBearclaw, refresh: refreshBearclaw } = useBearclaw()
   const { reviewPrompt } = useSettings()
+  const hm = useHarnessModel(host)
   const [prompt, setPrompt] = useState('')
   const [busy, setBusy] = useState<null | 'spawn' | 'checkout' | 'review'>(null)
   const [error, setError] = useState<string | null>(null)
@@ -91,7 +93,13 @@ export function PrDialog({
     try {
       for (let tries = 0; ; tries++) {
         try {
-          await api.spawn(host, { name, dir: reviewDir ?? undefined, prompt: reviewPromptFor(pr, reviewPrompt) })
+          await api.spawn(host, {
+            name,
+            dir: reviewDir ?? undefined,
+            prompt: reviewPromptFor(pr, reviewPrompt),
+            harness: hm.harnessParam,
+            model: hm.modelParam,
+          })
           break
         } catch (err) {
           // A tmux session of that name without Claude in it (not in the list): the next name.
@@ -117,6 +125,8 @@ export function PrDialog({
       const res = await api.prSpawn(host, {
         pr: ref,
         prompt: prompt.trim() || undefined,
+        harness: hm.harnessParam,
+        model: hm.modelParam,
       })
       const name = res.spawn?.name || res.spawn?.tmuxSession || ref
       onClose()
@@ -248,6 +258,7 @@ export function PrDialog({
             {worktree ? 'Runs in the worktree above' : `Checks ${pr.headBranch} out in a worktree on ${host} first`}; the session is told the PR and the
             worktree path.
           </p>
+          {hm.node}
         </div>
 
         {error ? (

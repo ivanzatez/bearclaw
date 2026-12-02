@@ -25,6 +25,7 @@ A firstmate-style orchestrator for the many Claude Code sessions the user runs i
 | "spawn a sibling / another session on this with shared context" | `bearclaw stack spawn <this session> "<prompt>" [--on <host>]` — see Session stacks below |
 | "what's in this stack / what are my siblings doing" | `bearclaw stack show <stack>` (`--json` to parse), `bearclaw stack list` |
 | "take this to another terminal" | `bearclaw handoff --file <brief.md> --dir <path> [--name <name>] [--tab] [--no-wait]` — see below |
+| "give this to Codex / let Opus do this" | `bearclaw delegate "<task>" --harness <claude\|codex\|pi> [--model <id>] [--dir <path>] [--name <name>] [--wait] [--timeout <s>]` — **only when the user asks**; see Delegating below |
 | "watch / notify me / anyone stuck" | `bearclaw watch [--interval 5] [--stuck 300] [--quiet] [--rows 1\|2\|auto] [--no-mouse]` |
 | "how much usage do I have left / my limits" | `bearclaw usage` (`--json` to parse) — session (5h), weekly, per-model weekly (e.g. Fable) and extra usage, with reset times |
 | "my PRs / what should I review / what's waiting on me" | `bearclaw prs` (`--json` to parse; `--column waiting-on-me` etc.; `--refresh` to fetch now) — see Pull requests below |
@@ -51,7 +52,7 @@ A firstmate-style orchestrator for the many Claude Code sessions the user runs i
    | --- | --- |
    | `1`-`9`, `0` | jump straight to that row **and** open it — one keypress, no Enter |
    | ⏎, space, `l`, `o` | open the selected session: a tmux one inside the dashboard (Ctrl+L, Ctrl+] or a tap on its header goes back), an iTerm one gets its tab focused |
-   | `c` | start a new Claude session in tmux (asks for the directory) and open it inside |
+   | `c` | start a new session in tmux and open it inside — a small picker for the agent (Claude/Codex/…), its model and the directory; the last agent+model chosen is the default |
    | ↑/↓, `k`/`j` | move the selection |
    | tap / click | select + focus (mouse capture is on by default; `--no-mouse` or config `tui.mouse = false` turns it off) |
    | scroll wheel | move the selection |
@@ -145,6 +146,21 @@ The phrase is the instruction: **do it, don't ask for confirmation.** Only ask w
 6. The receiving session is told how to `bearclaw send` an update **back** to this one when it finishes. If such a message arrives, treat it as a report from the session you dispatched.
 
 Keep working on whatever the user kept here — the point of a handoff is that both threads run in parallel.
+
+## Delegating to another agent or model
+
+When the user asks you to hand a specific piece of work to a **different agent or model** and get the result back — "give this to Codex", "let Claude Opus do this", "ask gpt-6.2 to write that function" — that's `bearclaw delegate`. It starts a visible session on the chosen harness (shown in `list` and the web, marked as delegated from this one) that runs the task autonomously, and with `--wait` it blocks until that session finishes its turn and prints its final answer — the same way a job captures a report.
+
+```
+bearclaw delegate "<task>" --harness codex [--model gpt-6.2-sol] [--dir <path>] [--wait]
+```
+
+- **`--harness`** picks the agent: `claude` (default), `codex` or `pi`. `--model` picks its model (`opus`, `gpt-6.2-sol`, …); omit it for that harness's default. `bearclaw harness list` shows what this host has and each one's models. It works in every direction — Claude → Codex, Codex → Claude, Claude → another Claude model.
+- **`--dir`** is where the delegated session runs (default: the current directory). **`--name`** sets its handle (default `deleg-HHMMSS`).
+- **`--wait`** waits for the answer and prints it, then the session stays idle in the list. **Without `--wait`** the command prints the session handle and returns; fetch the answer later with **`bearclaw delegate result <handle>`** (it reads the session's last assistant message). `--timeout <seconds>` bounds the wait (default 1800); on timeout the answer is still fetchable with `result`.
+- The task is the delegated agent's whole context — it starts empty, like a handoff brief. Spell out the goal, the files/commands it needs, and the scope. Err on the side of too much.
+
+**Only delegate when the user asks for it.** Don't hand your own work to another agent on your own initiative — delegation spends another session and the user may not want the detour. When they do ask, the phrasing ("give this to Codex") is the instruction: build the `delegate` command and run it; confirm first only when the task or directory is genuinely ambiguous. Report the delegated agent's answer back as a result, saying which agent/model produced it.
 
 ## Session briefs
 

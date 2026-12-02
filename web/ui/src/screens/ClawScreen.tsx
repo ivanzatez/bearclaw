@@ -142,7 +142,9 @@ function clawLines(s: ClawStats): [string, string][] {
     ['Sessions', `${s.sessions} (${s.busy} busy, ${s.idle} idle)`],
     ['Waiting on you', waiting],
     ['Todo', s.todo == null ? '—' : `${s.todo} in progress`],
-    ['Usage', s.usage ?? '—'],
+    ['Claude', s.usage ?? '—'],
+    // Only when Codex is set up on this host (Anthropic vs Codex, clearly separated).
+    ...(s.codex ? ([['Codex', s.codex]] as [string, string][]) : []),
     ['Memory', s.brain == null ? '—' : plural(s.brain, 'note', 'notes')],
   ]
 }

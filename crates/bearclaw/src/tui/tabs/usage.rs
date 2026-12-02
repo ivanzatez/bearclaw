@@ -76,6 +76,11 @@ impl View for UsageView {
                 .iter()
                 .find(|l| l.kind == "weekly_all")
                 .map(|l| l.percent);
+            if let Some(c) = &u.codex {
+                s.codex = true;
+                s.codex_short = c.short.as_ref().map(|w| w.percent);
+                s.codex_week = c.weekly.as_ref().map(|w| w.percent);
+            }
         }
     }
 
@@ -241,6 +246,7 @@ mod tests {
                 limit("Weekly · all models", "weekly", 87.0, "warning"),
             ],
             extra_usage: None,
+            codex: None,
             fetched_at: chrono::Utc::now().to_rfc3339(),
             stale: true,
             error: Some("timeout".into()),

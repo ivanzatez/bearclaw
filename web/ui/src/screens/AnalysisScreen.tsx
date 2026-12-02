@@ -4,6 +4,7 @@ import { toast } from 'sonner'
 
 import { api } from '@/api/client'
 import type { Analysis, AnalysisResponse } from '@/api/types'
+import { useHarnessModel } from '@/components/HarnessModelPicker'
 import { ScreenHeader } from '@/components/ScreenHeader'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
@@ -180,7 +181,7 @@ function AnalysisEditor({ self, existing, onDone, onCancel }: { self: string; ex
   const [day, setDay] = useState(initial?.day ?? 1)
   const [hour, setHour] = useState(initial?.hour ?? 9)
   const [minute, setMinute] = useState(initial?.minute ?? 0)
-  const [model, setModel] = useState(existing?.model ?? '')
+  const hm = useHarnessModel(self, { harness: existing?.harness, model: existing?.model })
   const [dir, setDir] = useState(existing?.dir ?? '')
   const [enabled, setEnabled] = useState(existing?.enabled ?? true)
   const [prompt, setPrompt] = useState(existing?.prompt ?? '')
@@ -192,7 +193,7 @@ function AnalysisEditor({ self, existing, onDone, onCancel }: { self: string; ex
     const schedule = customCron ?? buildCron({ freq, day, hour, minute })
     setBusy(true)
     try {
-      await api.saveAnalysis(self, { name: name.trim(), schedule, dir: dir.trim(), model: model.trim() || null, enabled, prompt })
+      await api.saveAnalysis(self, { name: name.trim(), schedule, dir: dir.trim(), harness: hm.harnessParam ?? null, model: hm.modelParam ?? null, enabled, prompt })
       onDone()
     } catch (err) {
       toast.error('Not saved', { description: (err as Error)?.message })
@@ -266,9 +267,7 @@ function AnalysisEditor({ self, existing, onDone, onCancel }: { self: string; ex
           </>
         )}
 
-        <Field label="Model">
-          <Input value={model} onChange={(e) => setModel(e.target.value)} placeholder="opus (blank = account default)" className="h-9" />
-        </Field>
+        {hm.node ? <div className="flex flex-col gap-1">{hm.node}</div> : null}
         <Field label="Directory">
           <Input value={dir} onChange={(e) => setDir(e.target.value)} placeholder="~/Code/project" className="h-9 font-mono" />
         </Field>

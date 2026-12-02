@@ -5,9 +5,10 @@ use colored::Colorize;
 
 use bearclaw::cli::{
     analysis as analysis_cmd, brain as brain_cmd, brief as brief_cmd, claw as claw_cmd, commands,
-    config_cmd, group, hosts as host_cmds, init, jobs as jobs_cmd, mcp, prs as prs_cmd,
-    reminders as remind_cmd, repos as repos_cmd, restore, skill, stack as stack_cmds,
-    tasks as tasks_cmd, tmux as tmux_cmds, todo as todo_cmd, usage as usage_cmd, web,
+    config_cmd, delegate as delegate_cmd, group, hosts as host_cmds, init, jobs as jobs_cmd, mcp,
+    prs as prs_cmd, reminders as remind_cmd, repos as repos_cmd, restore, skill,
+    stack as stack_cmds, tasks as tasks_cmd, tmux as tmux_cmds, todo as todo_cmd,
+    usage as usage_cmd, web,
 };
 use bearclaw::core::config;
 use bearclaw::core::discovery::Backend;
@@ -516,6 +517,34 @@ enum Commands {
         action: Option<analysis_cmd::AnalysisAction>,
     },
 
+    /// Hand a task to another agent (any harness/model) in a new visible session, and optionally
+    /// wait for its answer — "give this to Codex", "let Claude Opus do this"
+    #[command(args_conflicts_with_subcommands = true)]
+    Delegate {
+        /// The task to hand to the other agent (omit when using the `result` subcommand)
+        prompt: Option<String>,
+        /// Which agent runs it: claude (default), codex or pi
+        #[arg(long)]
+        harness: Option<String>,
+        /// Model for the delegated session (e.g. opus, gpt-6.2-sol); default: the harness's own
+        #[arg(long)]
+        model: Option<String>,
+        /// Working directory (defaults to the current one)
+        #[arg(long)]
+        dir: Option<String>,
+        /// Name/handle for the delegated session (defaults to deleg-HHMMSS)
+        #[arg(long)]
+        name: Option<String>,
+        /// Wait for the session to finish its turn, then print its final answer
+        #[arg(long)]
+        wait: bool,
+        /// How long `--wait` polls before giving up, in seconds (default 1800)
+        #[arg(long)]
+        timeout: Option<u64>,
+        #[command(subcommand)]
+        action: Option<delegate_cmd::DelegateAction>,
+    },
+
     /// Claw, the operator session behind the dashboard's Claw tab: find or start it, its workspace
     Claw {
         #[command(subcommand)]
@@ -1022,6 +1051,8 @@ fn placement(c: &Commands) -> Placement {
         // Local state file, like the todo; the web server reaches it with `--local`.
         | Commands::Remind { .. }
         | Commands::Analysis { .. }
+        // Spawns a session on this machine and finds the delegating session through the process tree.
+        | Commands::Delegate { .. }
         | Commands::Probe => Placement::Here,
         _ => Placement::Dispatch(Scope::SelfHost),
     }
@@ -1557,6 +1588,16 @@ set one with: bearclaw config set hosts.{h}.ssh <alias>"
         Commands::Sticky { action } => todo_cmd::run_sticky(action)?,
         Commands::Remind { action } => remind_cmd::run_remind(action)?,
         Commands::Analysis { action } => analysis_cmd::run(action)?,
+        Commands::Delegate {
+            prompt,
+            harness,
+            model,
+            dir,
+            name,
+            wait,
+            timeout,
+            action,
+        } => delegate_cmd::run(prompt, harness, model, dir, name, wait, timeout, action)?,
         Commands::Mcp {
             http,
             bind,

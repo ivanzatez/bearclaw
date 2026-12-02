@@ -34,6 +34,7 @@ use crate::cli::commands;
 use crate::cli::render::{ago, width_of};
 use crate::core::backend;
 use crate::core::discovery::{Session, claude_home, discover, enrich_iterm_tabs, is_fixture};
+use crate::core::harness::Harness;
 use crate::core::naming::{GenOpts, NameCache, NameJob, NameMsg, NamePool, NameSource, Purpose};
 use crate::error::{Error, Result};
 use crate::tui::dash::keys::{self, Action, RenameAction};
@@ -41,8 +42,8 @@ use crate::tui::dash::layout::{self as dashlayout, Density, Plan};
 use crate::tui::dash::rows::{self, BearclawCtx, session_item};
 use crate::tui::notify::notify;
 use crate::tui::tabs::editor::{Editor, EditorOutcome};
-use crate::tui::tabs::input::{InputResult, LineInput};
 use crate::tui::tabs::session::{DetailOutcome, SessionDetail};
+use crate::tui::tabs::spawn_form::{SpawnForm, SpawnOutcome};
 use crate::tui::tabs::{self, Outcome, Tab, Tabs, View};
 use crate::tui::term::embed::Embedded;
 use crate::tui::term::keys as term_keys;
@@ -365,7 +366,7 @@ struct Dash {
     /// Where the open terminal was last drawn — mouse wheel coordinates are relative to it.
     term_area: Rect,
     /// `c`: the directory prompt for a new session.
-    new_session: Option<LineInput>,
+    new_session: Option<SpawnForm>,
     /// The first prompt for that session, when a todo item started it.
     new_prompt: Option<String>,
     /// Sessions' todo lines and sticky notes, by session id.
@@ -1181,25 +1182,37 @@ fn run_tui(o: WatchOpts) -> Result<()> {
             }
             continue;
         }
-        if let Some(input) = dash.new_session.as_mut() {
+        if let Some(form) = dash.new_session.as_mut() {
             if let Event::Paste(text) = &ev {
-                input.paste(text);
+                form.paste(text);
             } else if let Event::Key(k) = ev
                 && k.kind != KeyEventKind::Release
             {
-                match input.key(k) {
-                    InputResult::Editing => {}
-                    InputResult::Cancel => {
+                match form.key(k) {
+                    SpawnOutcome::None => {}
+                    SpawnOutcome::Cancel => {
                         dash.new_session = None;
                         dash.new_prompt = None;
                     }
-                    InputResult::Quit => break,
-                    InputResult::Submit(dir) => {
+                    SpawnOutcome::Quit => break,
+                    SpawnOutcome::Submit {
+                        dir,
+                        harness,
+                        model,
+                    } => {
                         dash.new_session = None;
-                        let dir = crate::core::tools::expand_tilde(dir.trim());
-                        log.insert(0, Ev::now("→", format!("starting a session in {dir}…")));
+                        crate::core::spawn_pref::remember(harness, model.as_deref().unwrap_or(""));
+                        let whom = match &model {
+                            Some(m) => format!("{harness} ({m})"),
+                            None => harness.to_string(),
+                        };
+                        log.insert(
+                            0,
+                            Ev::now("→", format!("starting a {whom} session in {dir}…")),
+                        );
                         log.truncate(EVENT_CAP);
-                        dash.spawning = Some(spawn_in_tmux(dir, dash.new_prompt.take()));
+                        dash.spawning =
+                            Some(spawn_session(dir, dash.new_prompt.take(), harness, model));
                     }
                 }
             }
@@ -1302,9 +1315,10 @@ fn run_tui(o: WatchOpts) -> Result<()> {
                 // Ask where first: the directory prompt is also the "yes, start it".
                 Outcome::Spawn(prompt) => {
                     tabs.switch(Tab::Sessions);
-                    let mut input = LineInput::new("start a session on it in");
-                    input.buf = default_session_dir();
-                    dash.new_session = Some(input);
+                    dash.new_session = Some(SpawnForm::new(
+                        "start a session on it in",
+                        default_session_dir(),
+                    ));
                     dash.new_prompt = Some(prompt);
                 }
                 Outcome::Edit(path) => match Editor::open(path) {
@@ -1369,9 +1383,7 @@ fn run_tui(o: WatchOpts) -> Result<()> {
             }
             Action::ToggleHelp => dash.help = !dash.help,
             Action::NewSession => {
-                let mut input = LineInput::new("new session in");
-                input.buf = default_session_dir();
-                dash.new_session = Some(input);
+                dash.new_session = Some(SpawnForm::new("new session in", default_session_dir()));
             }
             Action::Detail => {
                 if let Some(r) = rows.get(sel) {
@@ -1715,28 +1727,41 @@ pub(crate) fn default_session_dir() -> String {
         .unwrap_or_default()
 }
 
-/// Start Claude (the configured launcher, with `prompt` as its first one) in a new tmux
+/// Start the chosen agent (its configured launcher, with `prompt` as its first one) in a new tmux
 /// session in `dir`, off the UI thread.
-fn spawn_in_tmux(
+fn spawn_session(
     dir: String,
     prompt: Option<String>,
+    harness: Harness,
+    model: Option<String>,
 ) -> Receiver<std::result::Result<String, String>> {
     let (tx, rx) = channel();
     std::thread::spawn(move || {
-        let _ = tx.send(start_claude(&dir, prompt.as_deref(), None));
+        let _ = tx.send(start_session(
+            &dir,
+            prompt.as_deref(),
+            None,
+            harness,
+            model.as_deref(),
+        ));
     });
     rx
 }
 
-/// Start Claude (the configured launcher) in a new tmux session in `dir`, with `prompt` as its
-/// first one. `name` names the Claude session and, unless that tmux session is taken (a
-/// leftover shell, say), the tmux session too. Returns the tmux session.
-pub(crate) fn start_claude(
+/// Start `harness` (its configured launcher) in a new tmux session in `dir`, with `prompt` as its
+/// first one and `model` picked when given. `name` names the session and, unless that tmux session
+/// is taken (a leftover shell, say), the tmux session too. Returns the tmux session.
+///
+/// This is the interactive launcher — the user is at the dashboard and can answer a trust prompt —
+/// so it does not add the autonomous "skip approvals" flag that `delegate` and analyses use. Claude
+/// drops a shell-wide `ANTHROPIC_MODEL` so the picked model (or its default) wins.
+pub(crate) fn start_session(
     dir: &str,
     prompt: Option<&str>,
     name: Option<&str>,
+    harness: Harness,
+    model: Option<&str>,
 ) -> std::result::Result<String, String> {
-    use crate::core::harness::Harness;
     if !std::path::Path::new(dir).is_dir() {
         return Err(format!("no such directory: {dir}"));
     }
@@ -1746,6 +1771,11 @@ pub(crate) fn start_claude(
             &backend::tmux_session_names(),
         )
     });
+    let base = match harness {
+        Harness::Claude => crate::core::tools::without_model_env(&harness.command()),
+        _ => harness.command(),
+    };
+    let launcher = crate::cli::commands::with_model(&base, model);
     backend::spawn_tagged(
         crate::core::discovery::Backend::Tmux,
         dir,
@@ -1753,8 +1783,8 @@ pub(crate) fn start_claude(
         name,
         tmux_session.as_deref(),
         false,
-        &crate::core::tools::without_model_env(&Harness::Claude.command()),
-        Harness::Claude,
+        &launcher,
+        harness,
         None,
     )
     .map_err(|e| e.to_string())
@@ -1900,10 +1930,8 @@ fn draw_app(
         }
         None => {
             draw_in(f, body, rows, log, sel, renaming, o, dash);
-            if let Some(input) = &dash.new_session {
-                let line = Rect::new(body.x, body.y, body.width, 1);
-                f.render_widget(Clear, line);
-                input.draw(f, line);
+            if let Some(form) = &dash.new_session {
+                form.draw(f, body);
             }
         }
     }

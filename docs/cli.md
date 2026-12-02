@@ -51,13 +51,15 @@ the first rung with hits wins. Two hits on the same rung is an error that lists 
 | `bearclaw harness list [--json] [--no-models]` | the [harnesses](#harnesses) on this host: id, label, launch command, `installed`, and the models each offers for a picker. `-H <host>` asks another machine |
 | `bearclaw spawn --from <target> [prompt] [--name <n>] [--model <id>] [--backend …]` | continue a session's work in a new one: same host (with `-H`, the host the session is on) and its cwd (`--dir` overrides), first prompt = its [brief](#briefs)'s continue prompt, then a blank line and `prompt`. The prompt goes through a file under `~/.claude/bearclaw-handoffs/`, like a handoff. Errors when the session has no brief yet. `-n` prints the launch command and the prompt and writes nothing |
 | `bearclaw handoff [brief] [--file <f\|->] --dir <path> [--harness <h>] [--name <n>] [--model <id>] [--tmux-session <s>] [--tab] [--no-wait]` | start a new session in another window seeded with a brief (saved under `~/.claude/bearclaw-handoffs/`); waits until it registers. Same tmux placement as `spawn` |
+| `bearclaw delegate [task] [--harness claude\|codex\|pi] [--model <id>] [--dir <path>] [--name <n>] [--wait] [--timeout <s>]` | hand a task to another agent/model in a new visible tmux session, marked [delegated from](#delegation) the session that ran the command. Runs it autonomously (the analyses' no-prompt flag). `--wait` blocks until it finishes its turn, then prints its final answer (last assistant message); default `--timeout` 1800 s. Without `--wait` it prints the session handle. See [Delegation](#delegation) |
+| `bearclaw delegate result <handle>` | print a delegated session's latest answer (its last assistant message) — for a `delegate` started without `--wait` |
 | `bearclaw brief <target> [--json \| --prompt]` | print the session's [brief](#briefs) — its body (Summary / Resources / Todos, no frontmatter); `--json` the parsed shape; `--prompt` only the continue prompt |
 | `bearclaw brief <target> --edit` / `--set [--expect-updated <iso>]` / `--regenerate` / `--open` | edit it in `$VISUAL`/`$EDITOR`; save markdown from stdin; ask the web server to regenerate it; open the session's checkout in VS Code — see [Briefs](#briefs) |
 | `bearclaw stack list\|show\|new\|ensure\|spawn\|add\|remove\|rename\|edit\|set\|sync\|rm …` | [session stacks](#stacks): sessions that share one context file (the StackBrief) |
 | `bearclaw stack spawn <target> [prompt] [--harness <h>] [--name <n>] [--model <id>] [--dir <path>] [--on <host>] [--no-wait]` | spawn a **sibling** of `<target>`: a new session in its cwd (`--on`: on another host), in its stack (created around it first when it has none), told where the StackBrief is — see [Stacks](#stacks) |
 | `bearclaw watch [--interval 5] [--stuck 300] [--quiet] [--rows 1\|2\|auto] [--no-mouse]` | live dashboard + notifications on finished/stuck sessions |
-| `bearclaw usage [--json] [--refresh]` | the Claude subscription's usage limits on this host's login — current session (5h), weekly all models, weekly per model (e.g. Fable), extra usage — as bars with reset times; the numbers Claude Code's `/usage` shows. Cached 60s (`--refresh` skips it); a failed read serves the last one marked stale and backs off 2 minutes. `--json`: see [architecture](architecture.md#subscription-usage). `-H <host>` reads another machine's login |
-| `bearclaw skill install [--force]\|show` | install / print the Claude Code skill (`~/.claude/skills/bearclaw/SKILL.md`; `--force` overwrites a different one) |
+| `bearclaw usage [--json] [--refresh]` | usage limits on this host's logins, in two sections. **Claude** (the subscription, Claude Code's `/usage` numbers): current session (5h), weekly all models, weekly per model (e.g. Fable), extra usage — as bars with reset times; cached 60s (`--refresh` skips it), a failed read serves the last one marked stale and backs off 2 minutes. **Codex** (when Codex is set up here): its ChatGPT-login limits — a 5h and a weekly window, percent + reset — read from the `rate_limits` snapshot Codex writes to its session logs (what its `/status` shows); a window Codex hasn't reported shows **no data**, never a guess. `--json`: see [architecture](architecture.md#subscription-usage). `-H <host>` reads another machine's logins |
+| `bearclaw skill install [--force]` / `show [--codex]` | install the Claude Code skill (`~/.claude/skills/bearclaw/SKILL.md`; `--force` overwrites a different one) and, when Codex is set up here, the Codex instructions as a managed block in `$CODEX_HOME/AGENTS.md` (the rest of that file is preserved). `show` prints the skill; `show --codex` prints the Codex instructions |
 
 `send`, `rename --force`, `name --apply` and `spawn` change a live agent's state — scripts and agents
 should confirm before running them.
@@ -84,6 +86,36 @@ Launch commands: Claude's is `BEARCLAW_CMD` / config `claude`; the others' are c
 
 Models: Claude's built-in list; Codex's from its `models_cache.json` (listed ones, its order);
 pi's from `pi --list-models` (ids `provider/model`). `id: ""` is the harness's own default.
+
+The one "agent + model" picker is everywhere a session starts: the dashboard's `c` (a small
+agent/model/directory form), PR review `R`, the Analysis form, the web New-session / PR / analysis
+dialogs, and `spawn` / `delegate` on the CLI. The last agent + model chosen is the default — the
+dashboard remembers it in `${XDG_STATE_HOME:-~/.local/state}/bearclaw/spawn-pref.json`
+(`$BEARCLAW_SPAWN_PREF_FILE` overrides), the web in `localStorage`.
+
+### Delegation
+
+`bearclaw delegate "<task>" --harness <h> [--model <id>]` hands a task to another agent or model and
+gets the result back — "give this to Codex", "let Claude Opus do this". It starts an ordinary,
+visible tmux session on the chosen harness (it shows up in `list` and the web) and runs it
+autonomously — the same no-prompt flag analyses use (`--dangerously-skip-permissions` for Claude,
+`--dangerously-bypass-approvals-and-sandbox` for Codex) — so the work finishes without someone
+answering approval prompts. It works in every direction (Claude → Codex, Codex → Claude, Claude →
+another Claude model).
+
+The delegated session is marked **delegated from** the session that ran the command: the
+`@bearclaw_delegated_from` tmux option, surfaced as `delegated_from` in `list --json` and the web
+(the delegating session is found by its process tree, or `$TMUX_PANE` when a sandbox hides it).
+
+`--wait` polls the session until it finishes its turn, then prints its final answer — the last
+assistant message of the transcript, the way a job captures a report; `--timeout <seconds>` bounds
+it (default 1800). Without `--wait` the command prints the session handle and returns;
+`bearclaw delegate result <handle>` fetches the answer later. A session blocked on a human despite
+the autonomous launcher is reported, not waited on.
+
+The skill that teaches this to the agents installs with `bearclaw skill install`: the Claude Code
+skill and, when Codex is set up here, a managed block in `$CODEX_HOME/AGENTS.md`. Both say to
+delegate only when the user asks.
 
 ### Briefs
 
@@ -260,7 +292,7 @@ Sessions tab:
 | --- | --- |
 | `1`–`9`, `0` | jump to that row and open it |
 | Enter, space, `l`, `o` (and Ctrl-J) | open the selected session: a **tmux** session opens *inside* the dashboard (a real terminal under the tab bar — every key, paste and wheel scroll goes to it; **Ctrl+L** (or Ctrl+], or a tap on the header line / the Sessions tab) comes back to the list, the session keeps running — Ctrl+L therefore never reaches the program inside); an iTerm session gets its tab focused. A left-button drag over the screen selects text (double-click selects a word); on release it's copied — `pbcopy` locally, an OSC 52 escape when bearclaw is running over ssh or mosh. Left clicks/drags are bearclaw's (the session only ever receives the wheel), so this doesn't disturb a program that reads the mouse |
-| `c` | start a new Claude session in tmux — asks for the directory (prefilled with this host's first `spawnDirs` entry, else the current one), launches the configured `claude` command there (minus a shell-wide `ANTHROPIC_MODEL`, so it runs on Claude Code's own default model) and opens it inside |
+| `c` | start a new session in tmux — a small picker for the agent (Claude/Codex/…), its model and the directory (prefilled with this host's first `spawnDirs` entry, else the current one); the last agent + model chosen is the default ([spawn-pref](#harnesses)). Launches that agent there (Claude minus a shell-wide `ANTHROPIC_MODEL`, so a picked model or its own default wins) and opens it inside. `R` on the PRs tab reuses the same last choice |
 | ↑/↓, `k`/`j`, scroll | move the selection |
 | click / tap | select + focus (`--no-mouse` to disable) |
 | `d`, → | open the selected session up close: its cwd, brief (summary + open todos) and the bottom of its screen (re-read every 2 s); there `s` sends it a line (Enter sends, Esc cancels), Enter/`o` focuses it, `r` re-reads, Esc/← goes back to the list |
@@ -286,7 +318,7 @@ button at the right end of the tab bar, on any tab — reloads now):
 | Memory | the brain's notes, newest first · `/` filter (every word must match) · Enter/`e` edit · `n` new note (asks for a title) · `x` delete (asks `y`) · Esc clears the filter, then leaves |
 | Settings | one page: config file, web server (and whether it answers), brain folder and hook, Productive org and token, spawn dirs, repos, PR scope · `e` edits the config, re-read on return |
 | Reminders | reminders (`bearclaw remind`): ● due, ○ upcoming, · no date, ✓ done · due ones on top. A due reminder makes this tab's name shimmer (and fires a notification) until you open the tab · `n` add (`text @ when`, e.g. `Call bank @ tomorrow 9:00`) · `x` done / reopen · `s` snooze (`1` +1h · `2` +3h · `3` tomorrow 9:00) · `d` delete (asks `y`) · Enter opens its link. Re-read whenever it is written |
-| Analysis | scheduled analyses (a view over `bearclaw jobs`): ● unread report, ○ scheduled, · paused · due/finished ones on top. When a run finishes its report is captured and this tab's name shimmers until you open it · Enter edits one in a form (schedule as a simple daily/weekly/monthly + time picker — cron under the hood — prompt in the editor, model, directory, paused), `n` adds one the same way · `v` reads the report in a pager · `r` run now · `p` pause/resume · `g` goes to a live session. Saving writes `config.json` and the prompt file. Re-read every couple of seconds |
+| Analysis | scheduled analyses (a view over `bearclaw jobs`): ● unread report, ○ scheduled, · paused · due/finished ones on top. When a run finishes its report is captured and this tab's name shimmers until you open it · Enter edits one in a form (schedule as a simple daily/weekly/monthly + time picker — cron under the hood — prompt in the editor, the agent + model picker, directory, paused), `n` adds one the same way · `v` reads the report in a pager · `r` run now · `p` pause/resume · `g` goes to a live session. Saving writes `config.json` and the prompt file. Re-read every couple of seconds |
 | Tasks | your open [Productive](https://productive.io) tasks — only those assigned to you right now (each task's assignee is checked: the API's assignee filter lags) — grouped by workflow status in board order (`g` switches to grouping by project), due date first within a group (overdue red) · Enter (or `o`) opens the task in Productive in the browser |
 
 The **Todo**, **Notepad** and **Usage** tabs were removed: the todo's role moved to Reminders (and it still
@@ -546,9 +578,9 @@ The "seen" marker (the latest reported run id you have looked at, per analysis) 
 | --- | --- |
 | `bearclaw analysis` / `analysis list [--json]` | the analyses with their schedule, last/next run, last report and unread state (● unread, ○ scheduled, · paused) |
 | `bearclaw analysis ack` | mark every analysis seen — stop the Analysis tab shimmering |
-| `bearclaw analysis save --name <n> --schedule <cron> --dir <d> [--model <m>] [--disabled] [--prompt-stdin]` | create or change an analysis — writes the `jobs.<n>` config (preserving its other keys, filling a new one's unattended launcher) and, with `--prompt-stdin`, its prompt file from stdin. What the dashboard's Analysis form saves through |
+| `bearclaw analysis save --name <n> --schedule <cron> --dir <d> [--harness <h>] [--model <m>] [--disabled] [--prompt-stdin]` | create or change an analysis — writes the `jobs.<n>` config (preserving its other keys; `--harness` sets the job's agent and fills a new one's unattended launcher for it) and, with `--prompt-stdin`, its prompt file from stdin. What the dashboard's Analysis form saves through |
 
-The `--json` shape is `{ analyses: [{ name, schedule, scheduleText, enabled, dir, model, promptFile, prompt, nextRun, last: { id, outcome, startedAt } | null, report: { runId, text, at } | null, unread, live }], unread }` (`prompt` is the prompt file's current text, for the editor).
+The `--json` shape is `{ analyses: [{ name, schedule, scheduleText, enabled, dir, harness, model, promptFile, prompt, nextRun, last: { id, outcome, startedAt } | null, report: { runId, text, at } | null, unread, live }], unread }` (`prompt` is the prompt file's current text, for the editor).
 
 ## Pull requests
 

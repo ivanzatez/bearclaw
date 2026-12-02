@@ -1389,8 +1389,9 @@ export function createApi({
         const dir = typeof body.dir === 'string' && body.dir.trim() ? body.dir.trim() : null;
         if (!dir) throw new HttpError('dir is required', 400);
         const model = typeof body.model === 'string' && body.model.trim() ? body.model.trim() : null;
+        const harness = typeof body.harness === 'string' && body.harness.trim() ? body.harness.trim() : null;
         const prompt = typeof body.prompt === 'string' ? body.prompt : null;
-        return { status: 200, body: { host: config.self, ...(await cli.analysisSave({ name: body.name, schedule, dir, model, enabled: body.enabled !== false, prompt })) } };
+        return { status: 200, body: { host: config.self, ...(await cli.analysisSave({ name: body.name, schedule, dir, harness, model, enabled: body.enabled !== false, prompt })) } };
       }
       throw new HttpError('op must be ack or save', 400);
     } catch (err) {

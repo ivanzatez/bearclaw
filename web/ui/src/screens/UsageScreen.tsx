@@ -2,7 +2,7 @@ import { useRef } from 'react'
 import { RefreshCwIcon, TriangleAlertIcon, XIcon } from 'lucide-react'
 import { useLocation } from 'wouter'
 
-import type { UsageLimit } from '@/api/types'
+import type { CodexUsage, CodexWindow, UsageLimit } from '@/api/types'
 import { HostDot } from '@/components/HostBadge'
 import { ScreenHeader } from '@/components/ScreenHeader'
 import { Button } from '@/components/ui/button'
@@ -150,6 +150,7 @@ function AccountCard({ account: a, now }: { account: AccountUsage; now: number }
           </span>
         </div>
       ) : null}
+      {u.codex ? <CodexSection codex={u.codex} now={now} /> : null}
       <footer className="mt-3 text-xs text-dimmer">
         {u.stale ? (
           <span className="inline-flex items-start gap-1 text-status-waiting">
@@ -161,6 +162,55 @@ function AccountCard({ account: a, now }: { account: AccountUsage; now: number }
         )}
       </footer>
     </section>
+  )
+}
+
+/** Codex's own limits, shown under the Claude ones — separate account, so clearly separated. */
+function CodexSection({ codex, now }: { codex: CodexUsage; now: number }) {
+  return (
+    <div className="mt-3.5 border-t pt-3">
+      <div className="mb-2 flex items-baseline gap-2">
+        <h3 className="text-sm font-semibold">Codex</h3>
+        {codex.plan ? <span className="text-xs text-muted-foreground">{codex.plan}</span> : null}
+      </div>
+      <div className="space-y-3.5">
+        <CodexRow label="5h" window={codex.short} now={now} />
+        <CodexRow label="Weekly" window={codex.weekly} now={now} />
+      </div>
+    </div>
+  )
+}
+
+function CodexRow({ label, window: w, now }: { label: string; window: CodexWindow | null; now: number }) {
+  if (!w) {
+    return (
+      <div className="flex items-baseline justify-between gap-2 text-sm">
+        <span>{label}</span>
+        <span className="text-dimmer">no data</span>
+      </div>
+    )
+  }
+  const level = usageLevel({ percent: w.percent, severity: '' })
+  const pct = Math.max(0, Math.round(w.percent))
+  const resets = resetsLabel(w.resets_at, now)
+  return (
+    <div>
+      <div className="mb-1.5 flex items-baseline gap-2 text-sm">
+        <span className="min-w-0 truncate">{label}</span>
+        <span className={cn('ml-auto font-medium tabular-nums', LEVEL_TEXT[level])}>{pct}%</span>
+      </div>
+      <div
+        className="relative h-2 overflow-hidden rounded-full bg-muted"
+        role="meter"
+        aria-label={`Codex ${label}`}
+        aria-valuemin={0}
+        aria-valuemax={100}
+        aria-valuenow={pct}
+      >
+        <span className={cn('absolute inset-y-0 left-0 rounded-full', level === 'low' ? 'bg-primary' : CTX_FILL[level])} style={{ width: `${Math.min(100, pct)}%` }} />
+      </div>
+      {resets ? <div className="mt-1 text-xs text-dimmer">Resets {resets}</div> : null}
+    </div>
   )
 }
 

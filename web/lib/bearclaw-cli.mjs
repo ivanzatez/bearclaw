@@ -458,12 +458,13 @@ export function createBearclawCli({ run, bin = 'bearclaw', timeoutMs = 8000 } = 
   }
 
   /** Create or change an analysis: `bearclaw --local analysis save …` (the prompt on stdin); resolves the list after. */
-  async function analysisSave({ name, schedule, dir, model, enabled, prompt, timeoutMs: t = 20 * 1000 }) {
+  async function analysisSave({ name, schedule, dir, harness, model, enabled, prompt, timeoutMs: t = 20 * 1000 }) {
     const args = [
       '--local', 'analysis', 'save',
       '--name', String(name),
       '--schedule', String(schedule),
       '--dir', String(dir),
+      ...(harness && harness !== 'claude' ? ['--harness', String(harness)] : []),
       ...(model ? ['--model', String(model)] : []),
       ...(enabled === false ? ['--disabled'] : []),
       '--prompt-stdin',

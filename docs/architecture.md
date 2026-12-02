@@ -279,6 +279,7 @@ by — with no config, `local`):
 | `model` | string \| null | the model it runs, when known (Claude: the context entry's) |
 | `transcript` | string \| null | absolute transcript path (Codex / pi only) |
 | `origin` | object \| null | `{ job, run }` of the [job](cli.md#jobs) run that started the session (its tmux pane option `@bearclaw_job_run`); `null` when none |
+| `delegated_from` | string \| null | the session this one was [delegated](cli.md#delegation) from (its tmux session option `@bearclaw_delegated_from`); omitted/`null` when not a delegated session |
 | `host` | string | which machine the row came from |
 
 `list --all-hosts --json` is the same array across every configured host.
@@ -319,6 +320,7 @@ Claude subscription limits of the account logged in to Claude Code on that machi
     { "kind": "weekly_scoped", "group": "weekly", "label": "Weekly · Fable", "model": "Fable", "percent": 37.0, "severity": "normal", "resets_at": "…", "active": false }
   ],
   "extra_usage": { "enabled": false, "used": 0.0, "limit": null, "currency": "USD", "percent": 0.0 },
+  "codex": { "plan": "self_serve_business_prolite", "short": null, "weekly": { "percent": 7.0, "resets_at": "…", "window_minutes": 10080 }, "fetched_at": "…" },
   "fetched_at": "2026-09-29T20:00:00+00:00",
   "stale": false,
   "error": null
@@ -341,6 +343,14 @@ Claude subscription limits of the account logged in to Claude Code on that machi
   younger than 60s is served from it; after a failure the last good read comes back with
   `stale: true` and `error`, and the endpoint isn't asked again for 2 minutes. With no good read
   at all, the command fails (exit 1) with the reason.
+- **`codex`**: Codex's own limits, shown beside the Anthropic ones. `null` when Codex isn't set up
+  on the machine (no `sessions/` under `$CODEX_HOME`); otherwise read fresh each call — not through
+  the Anthropic cache/backoff — from the newest `rate_limits` snapshot in Codex's session logs (the
+  data Codex's `/status` shows). Codex (on a ChatGPT login) reports two rolling windows; bearclaw
+  buckets them by length (`window_minutes`) into `short` (≈5h) and `weekly` (7 days). A window Codex
+  hasn't reported is `null` — surfaced as "no data", never guessed; `fetched_at` is the snapshot's
+  own timestamp, `null` when Codex is set up but has reported nothing yet. The reader scans the two
+  newest session-day folders, the 20 newest rollout files among them, tailing each.
 
 Only the tail is read (256 KiB, widened to 2 MiB then 8 MiB if no usable entry is in it), and the
 result is cached in-process per `(path, size, mtime)`, so the `watch` dashboard re-reads a
@@ -414,7 +424,7 @@ JSON over HTTP, errors as `{ "error": "..." }`. At a high level:
 | GET/POST | `/api/claw` | Claw, the dashboard's operator, on this server: `{ host, dir, session }` (`session`: its row, stamped `claw: true` in `/api/bearclaw` and left out of the UI's session lists and of push notifications; null when not running). POST: `bearclaw --local claw start --json` (finds or starts it in tmux) → `+ { tmuxSession }`; 501 on an older CLI |
 | GET/POST | `/api/hosts/:host/todo` | the todo (`bearclaw --local todo list --json` + `host`); POST `{ op: "add", text, task? }` (one line ≤ 300 chars, `task` an http(s) URL) \| `{ op: "done" \| "rm", id }` runs that `bearclaw todo` command and answers the list. 400 bad body. Proxied once to a peer |
 | GET/POST | `/api/hosts/:host/reminders` | the reminders (`bearclaw --local remind list --json` + `host`); POST `{ op: "add", text, at?, link? }` (one line ≤ 300 chars, `at` a `<when>` string per [cli.md](cli.md#reminders), `link` an http(s) URL) \| `{ op: "snooze", id, for? , until? }` \| `{ op: "done" \| "rm", id }` \| `{ op: "ack" }` runs that `bearclaw remind` command and answers the list. 400 bad body. Proxied once to a peer |
-| GET/POST | `/api/hosts/:host/analysis` | the scheduled analyses with their last report (`bearclaw --local analysis list --json` + `host`); POST `{ op: "ack" }` marks them seen, `{ op: "save", name, schedule, dir, model?, enabled, prompt? }` creates or changes one (the Analysis form — `schedule` a cron the client builds, `prompt` written to the prompt file). Running and pausing go through the [jobs](#jobs) routes; a run's report is the agent's last message, captured by `jobs tick`. 400 bad body. Proxied once to a peer |
+| GET/POST | `/api/hosts/:host/analysis` | the scheduled analyses with their last report (`bearclaw --local analysis list --json` + `host`); POST `{ op: "ack" }` marks them seen, `{ op: "save", name, schedule, dir, harness?, model?, enabled, prompt? }` creates or changes one (the Analysis form — `schedule` a cron the client builds, `harness` the agent to run it, `prompt` written to the prompt file). Running and pausing go through the [jobs](#jobs) routes; a run's report is the agent's last message, captured by `jobs tick`. 400 bad body. Proxied once to a peer |
 | GET | `/api/hosts/:host/tasks` | your open Productive tasks: `bearclaw --local tasks --json` + `host`; 502 with the CLI's reason (no token, no org), 504 on timeout. Proxied once to a peer (70 s) |
 | — | notes routes with `?book=brain\|notepad` | the dashboard's Memory tab (the brain; `brain.root` / `~/.brainrc` / `~/brain`) and Notepad (`notes.root` / `~/notes`) through the same explorer; host entries list them as `books`. These two are writable: `PUT …/notes/file?book=…&path=…` `{ text, mtime? }` saves a markdown or text note (created with its folders; no extension → `.md`), 409 when the file changed since `mtime` or has age-encrypted blocks, 405 on the read-only `web.notes` explorer |
 | GET | `/api/push?endpoint=<url>` | [push notifications](#push-notifications), always this server: that device's `{ subscribed, events: { waiting, done, reminder }, awayOnly, lastSentAt, lastError }` (`{ subscribed: false }` for an unknown endpoint). `/api/settings` carries `push: { enabled, publicKey }` (the VAPID key) |

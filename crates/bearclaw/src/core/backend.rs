@@ -98,6 +98,81 @@ fn send_keys(handle: &str, rest: &[&str]) -> Result<()> {
     tmux_ok(cmd.output()?, &format!("tmux send-keys -t {handle}"))
 }
 
+/// The pane's visible text (`capture-pane -p`), or `None` when the pane is gone.
+fn capture_pane(handle: &str) -> Option<String> {
+    let out = crate::core::tools::tmux_cmd()
+        .args(["capture-pane", "-p", "-t", handle])
+        .output()
+        .ok()?;
+    out.status
+        .success()
+        .then(|| String::from_utf8_lossy(&out.stdout).into_owned())
+}
+
+/// Codex shows a first-run "Trust this folder?" prompt in any directory it has not run in, and the
+/// session stays out of `bearclaw list` until it is answered. The user picked the directory when they
+/// started the session, so accept it for them (the mirror of what the web spawner does). Polls the
+/// pane briefly and returns as soon as Codex is up or the prompt has been accepted — best effort,
+/// a timeout costs nothing because an unanswered prompt only delays that one session.
+fn accept_codex_trust(handle: &str) {
+    use std::time::Duration;
+    for _ in 0..24 {
+        std::thread::sleep(Duration::from_millis(300));
+        let Some(text) = capture_pane(handle) else {
+            return; // pane gone
+        };
+        if text.contains("Trust this folder?") {
+            // The menu is drawn before Codex listens for keys: settle, then press Enter only
+            // while "Trust and continue" (option 1, preselected) is still the highlighted choice.
+            std::thread::sleep(Duration::from_millis(600));
+            if capture_pane(handle)
+                .unwrap_or_default()
+                .contains("Trust and continue")
+            {
+                let _ = send_keys(handle, &["Enter"]);
+            }
+            return;
+        }
+        // Codex's composer / hint line is up: there was no prompt (folder already trusted).
+        if text.contains("Ask Codex") || text.contains("for shortcuts") {
+            return;
+        }
+    }
+}
+
+/// Claude Code shows a first-run "trust this folder" prompt in a directory it has not run in, and
+/// the session stays out of `bearclaw list` until it is answered — so a delegated / spawned Claude in
+/// a fresh directory would hang. The user picked the directory, so accept it for them (the mirror of
+/// what the web spawner does: `No, exit` is preselected, so move down to `Yes, I trust this folder`
+/// and confirm). Best effort; a timeout costs nothing but that one session's start.
+fn accept_claude_trust(handle: &str) {
+    use std::time::Duration;
+    for _ in 0..24 {
+        std::thread::sleep(Duration::from_millis(300));
+        let Some(text) = capture_pane(handle) else {
+            return; // pane gone
+        };
+        if text.contains("Yes, I trust this folder") {
+            // The menu is drawn before Claude listens for keys: settle, then (only while the prompt
+            // is still up) step off the preselected "No, exit" onto "Yes, I trust this folder".
+            std::thread::sleep(Duration::from_millis(500));
+            if capture_pane(handle)
+                .unwrap_or_default()
+                .contains("Yes, I trust this folder")
+            {
+                let _ = send_keys(handle, &["Down"]);
+                std::thread::sleep(Duration::from_millis(200));
+                let _ = send_keys(handle, &["Enter"]);
+            }
+            return;
+        }
+        // Claude's composer is up (its hint line, or the skip-permissions banner): already trusted.
+        if text.contains("for shortcuts") || text.contains("Bypassing Permissions") {
+            return;
+        }
+    }
+}
+
 /// Largest piece of text one `send-keys -l` types. Claude Code takes a burst of more than
 /// ~800 bytes as a paste (collapsed into `[Pasted text]`), and from one write of more than
 /// ~1 KB it keeps only what follows the first 1 KB.
@@ -750,6 +825,12 @@ pub fn spawn_tagged(
             crate::core::tools::tmux_cmd()
                 .args(["send-keys", "-t", &win, "Enter"])
                 .status()?;
+            // A first-run folder-trust prompt would otherwise keep the session hidden from `list`.
+            match harness {
+                Harness::Codex => accept_codex_trust(&win),
+                Harness::Claude => accept_claude_trust(&win),
+                Harness::Pi => {}
+            }
             let desc = if exists {
                 format!("spawned tmux window {win}  (attach: tmux attach -t {session})")
             } else {

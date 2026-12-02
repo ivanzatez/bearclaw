@@ -855,6 +855,8 @@ export interface Analysis {
   scheduleText: string
   enabled: boolean
   dir: string
+  /** The coding agent that runs it (`claude` | `codex` | `pi`); older CLIs omit it (= claude). */
+  harness?: HarnessId | string | null
   model: string | null
   promptFile: string | null
   prompt: string | null
@@ -875,6 +877,8 @@ export interface AnalysisSave {
   name: string
   schedule: string
   dir: string
+  /** The coding agent to run it (`codex`, `pi`); absent / `claude` = Claude. */
+  harness?: HarnessId | string | null
   model?: string | null
   enabled: boolean
   prompt?: string | null
@@ -955,11 +959,32 @@ export interface UsageExtra {
   percent: number | null
 }
 
+/** One Codex rolling window (`short` ≈ 5h, `weekly` = 7 days); `null` when Codex reported none. */
+export interface CodexWindow {
+  /** Used, 0–100. */
+  percent: number
+  resets_at: string | null
+  /** The window length Codex reported, in minutes (≈300 for 5h, 10080 for weekly). */
+  window_minutes: number | null
+}
+
+/** Codex's own usage, read from its session logs (a window Codex hasn't reported is `null` = no data). */
+export interface CodexUsage {
+  /** `self_serve_business_prolite`, … */
+  plan: string | null
+  short: CodexWindow | null
+  weekly: CodexWindow | null
+  /** When the snapshot was recorded; `null` when Codex is set up but has reported no limits yet. */
+  fetched_at: string | null
+}
+
 export interface UsageResponse {
   host: string
   account: UsageAccount | null
   limits: UsageLimit[]
   extra_usage: UsageExtra | null
+  /** Codex's own limits, shown beside the Anthropic ones; absent when Codex isn't set up on the host. */
+  codex?: CodexUsage | null
   /** RFC 3339: when the numbers were read from Anthropic. */
   fetched_at: string
   /** A refresh failed; these are the last good numbers. */

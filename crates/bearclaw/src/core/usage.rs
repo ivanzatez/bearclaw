@@ -41,6 +41,10 @@ pub struct Usage {
     pub limits: Vec<Limit>,
     /// Pay-as-you-go usage beyond the plan (absent when the endpoint has none).
     pub extra_usage: Option<ExtraUsage>,
+    /// Codex's own usage limits, read from its session logs — shown beside the Anthropic ones so
+    /// you can see both accounts. `None` when Codex isn't set up on this machine.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub codex: Option<CodexUsage>,
     /// When these numbers were read from the endpoint (RFC 3339).
     pub fetched_at: String,
     /// True when a refresh failed and this is the last good read.
@@ -80,6 +84,33 @@ pub struct Limit {
     pub resets_at: Option<String>,
     /// The limit currently binding (the one that stops you first).
     pub active: bool,
+}
+
+/// Codex's rate limits, read from the `rate_limits` snapshot Codex writes to its session logs (the
+/// same data its `/status` shows). Codex (on a ChatGPT login) reports two rolling windows; bearclaw
+/// buckets them by length into a 5-hour and a weekly window. A window Codex hasn't reported is
+/// `None` — shown as "no data", never guessed.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct CodexUsage {
+    /// Codex's plan, from `rate_limits.plan_type` (e.g. `self_serve_business_prolite`). `None` when absent.
+    pub plan: Option<String>,
+    /// The short (≈5-hour) rolling window.
+    pub short: Option<CodexWindow>,
+    /// The weekly (7-day) rolling window.
+    pub weekly: Option<CodexWindow>,
+    /// When the snapshot bearclaw read was recorded (the log event's timestamp, RFC 3339). `None`
+    /// when Codex is set up here but has reported no rate limits yet.
+    pub fetched_at: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct CodexWindow {
+    /// Used, as a percentage of the limit (0–100).
+    pub percent: f64,
+    /// When the window resets (RFC 3339), from Codex's unix `resets_at`.
+    pub resets_at: Option<String>,
+    /// The window length Codex reported, in minutes (≈300 for 5h, 10080 for weekly).
+    pub window_minutes: Option<i64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -128,8 +159,15 @@ fn age_secs(ts: Option<&str>, now: DateTime<Utc>) -> Option<i64> {
 
 /// Usage for the Claude account on this machine. `refresh` skips the cache
 /// (but not the backoff after a failure, unless the cache is empty).
+///
+/// Codex's own limits are read fresh each call from its session logs (cheap, local) and attached as
+/// [`Usage::codex`] — never put through the Anthropic cache/backoff, so Codex stays live even when
+/// the Anthropic read is served stale.
 pub fn get(home: &Path, refresh: bool) -> Result<Usage, String> {
-    get_with(home, refresh, Utc::now(), &fetch_live)
+    let now = Utc::now();
+    let mut u = get_with(home, refresh, now, &fetch_live)?;
+    u.codex = codex_usage(&crate::core::harness::codex_home(), now);
+    Ok(u)
 }
 
 /// The endpoint's JSON and the account it belongs to (swapped out in tests).
@@ -324,6 +362,142 @@ fn plan_label(plan: Option<&str>, tier: Option<&str>) -> Option<String> {
     }
 }
 
+// --- Codex usage (from its session logs) --------------------------------------------
+
+/// A window Codex reports shorter than this (minutes) is the 5-hour bucket; longer is weekly.
+const CODEX_SHORT_MAX_MINUTES: i64 = 1440;
+/// How many of the newest session-day folders to scan for the latest `rate_limits` snapshot.
+const CODEX_SCAN_DAYS: usize = 2;
+/// How many of the newest rollout files (across those day folders) to read.
+const CODEX_SCAN_FILES: usize = 20;
+
+/// Codex's usage limits, read from the newest `rate_limits` snapshot in its session logs. `None`
+/// when Codex isn't set up here (no `sessions/` under its home); `Some` with empty windows when it
+/// is set up but has reported no rate limits yet.
+pub fn codex_usage(home: &Path, now: DateTime<Utc>) -> Option<CodexUsage> {
+    let sessions = home.join("sessions");
+    if !sessions.is_dir() {
+        return None;
+    }
+    let empty = CodexUsage {
+        plan: None,
+        short: None,
+        weekly: None,
+        fetched_at: None,
+    };
+    let Some((ts, rl)) = latest_rate_limits(&sessions) else {
+        return Some(empty);
+    };
+    let window = |w: &Value| -> Option<(i64, CodexWindow)> {
+        if !w.is_object() {
+            return None;
+        }
+        let minutes = w["window_minutes"].as_i64();
+        let percent = w["used_percent"].as_f64()?;
+        let resets_at = w["resets_at"]
+            .as_i64()
+            .and_then(|s| DateTime::from_timestamp(s, 0))
+            .map(|t| t.with_timezone(&Utc).to_rfc3339());
+        Some((
+            minutes.unwrap_or(0),
+            CodexWindow {
+                percent,
+                resets_at,
+                window_minutes: minutes,
+            },
+        ))
+    };
+    let mut short = None;
+    let mut weekly = None;
+    for key in ["primary", "secondary"] {
+        if let Some((minutes, w)) = window(&rl[key]) {
+            // Bucket by length, not position: Codex may report the weekly window as `primary`.
+            if minutes > 0 && minutes < CODEX_SHORT_MAX_MINUTES {
+                short.get_or_insert(w);
+            } else {
+                weekly.get_or_insert(w);
+            }
+        }
+    }
+    let _ = now;
+    Some(CodexUsage {
+        plan: rl["plan_type"].as_str().map(str::to_string),
+        short,
+        weekly,
+        fetched_at: Some(ts),
+    })
+}
+
+/// The latest `rate_limits` object (and its event timestamp) across the newest session logs.
+fn latest_rate_limits(sessions: &Path) -> Option<(String, Value)> {
+    let mut files: Vec<(std::time::SystemTime, PathBuf)> =
+        newest_day_dirs(sessions, CODEX_SCAN_DAYS)
+            .iter()
+            .flat_map(|d| std::fs::read_dir(d).into_iter().flatten().flatten())
+            .filter_map(|e| {
+                let p = e.path();
+                if p.extension().is_some_and(|x| x == "jsonl") {
+                    let m = e.metadata().ok()?.modified().ok()?;
+                    Some((m, p))
+                } else {
+                    None
+                }
+            })
+            .collect();
+    files.sort_by_key(|f| std::cmp::Reverse(f.0));
+    files.truncate(CODEX_SCAN_FILES);
+
+    let mut best: Option<(String, Value)> = None;
+    for (_, path) in files {
+        let Some(text) = crate::core::harness::tail(&path, 256 * 1024) else {
+            continue;
+        };
+        for line in text.lines().filter(|l| l.contains("\"rate_limits\"")) {
+            let Ok(o) = serde_json::from_str::<Value>(line) else {
+                continue;
+            };
+            let rl = &o["payload"]["rate_limits"];
+            if !rl.is_object() {
+                continue;
+            }
+            let ts = o["timestamp"].as_str().unwrap_or("").to_string();
+            if best.as_ref().is_none_or(|(bt, _)| ts > *bt) {
+                best = Some((ts, rl.clone()));
+            }
+        }
+    }
+    best
+}
+
+/// The `k` newest `sessions/YYYY/MM/DD` folders (names are zero-padded, so lexicographic order is
+/// chronological) — scanned newest-first so a session that ran past midnight is still covered.
+fn newest_day_dirs(sessions: &Path, k: usize) -> Vec<PathBuf> {
+    let newest = |dir: &Path| -> Vec<PathBuf> {
+        let mut subs: Vec<PathBuf> = std::fs::read_dir(dir)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .map(|e| e.path())
+            .filter(|p| p.is_dir())
+            .collect();
+        subs.sort();
+        subs.reverse();
+        subs
+    };
+    let mut days = Vec::new();
+    for year in newest(sessions) {
+        for month in newest(&year) {
+            for day in newest(&month) {
+                days.push(day);
+                if days.len() >= k {
+                    return days;
+                }
+            }
+        }
+    }
+    days
+}
+
 // --- parsing ------------------------------------------------------------------------
 
 fn parse(v: &Value, account: Option<Account>, now: DateTime<Utc>) -> Usage {
@@ -335,6 +509,7 @@ fn parse(v: &Value, account: Option<Account>, now: DateTime<Utc>) -> Usage {
         account,
         limits,
         extra_usage: extra_usage(v),
+        codex: None,
         fetched_at: now.to_rfc3339(),
         stale: false,
         error: None,
@@ -570,5 +745,80 @@ mod tests {
         let d = tempfile::tempdir().unwrap();
         let fail = |_: &Path| Err("no Claude Code login found".to_string());
         assert!(get_with(d.path(), false, now(), &fail).is_err());
+    }
+
+    /// One Codex rollout `token_count` line with a `rate_limits` snapshot (the real shape).
+    fn codex_rollout_line(ts: &str, primary_minutes: i64, used: f64, resets_at: i64) -> String {
+        serde_json::json!({
+            "timestamp": ts,
+            "type": "event_msg",
+            "payload": {
+                "type": "token_count",
+                "rate_limits": {
+                    "limit_id": "codex",
+                    "primary": {"used_percent": used, "window_minutes": primary_minutes, "resets_at": resets_at},
+                    "secondary": serde_json::Value::Null,
+                    "plan_type": "self_serve_business_prolite"
+                }
+            }
+        })
+        .to_string()
+    }
+
+    fn write_rollout(home: &Path, ymd: (&str, &str, &str), name: &str, lines: &[String]) {
+        let dir = home.join("sessions").join(ymd.0).join(ymd.1).join(ymd.2);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join(name), lines.join("\n") + "\n").unwrap();
+    }
+
+    #[test]
+    fn codex_usage_reads_the_latest_rate_limits_and_buckets_the_windows() {
+        let d = tempfile::tempdir().unwrap();
+        // An older snapshot and a newer one, in two different day folders.
+        write_rollout(
+            d.path(),
+            ("2026", "12", "01"),
+            "rollout-a.jsonl",
+            &[codex_rollout_line(
+                "2026-12-01T10:00:00.000Z",
+                10080,
+                12.0,
+                1796800000,
+            )],
+        );
+        write_rollout(
+            d.path(),
+            ("2026", "12", "02"),
+            "rollout-b.jsonl",
+            &[
+                codex_rollout_line("2026-12-02T09:00:00.000Z", 300, 4.0, 1796810000),
+                // The newest line: weekly at 7%, plus (in the same snapshot) no 5h info.
+                codex_rollout_line("2026-12-02T12:00:00.000Z", 10080, 7.0, 1796820252),
+            ],
+        );
+        let u = codex_usage(d.path(), now()).expect("codex is set up");
+        assert_eq!(u.plan.as_deref(), Some("self_serve_business_prolite"));
+        assert_eq!(u.fetched_at.as_deref(), Some("2026-12-02T12:00:00.000Z"));
+        // The latest snapshot's primary is the weekly window (10080 min) at 7%.
+        let weekly = u.weekly.expect("weekly present");
+        assert_eq!(weekly.percent, 7.0);
+        assert_eq!(weekly.window_minutes, Some(10080));
+        assert!(weekly.resets_at.is_some());
+        // That snapshot reported no 5h window → no data, not guessed from an older line.
+        assert!(u.short.is_none());
+    }
+
+    #[test]
+    fn codex_usage_is_none_without_a_codex_home() {
+        let d = tempfile::tempdir().unwrap();
+        assert!(codex_usage(d.path(), now()).is_none());
+    }
+
+    #[test]
+    fn codex_usage_is_empty_when_set_up_but_no_limits_reported() {
+        let d = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(d.path().join("sessions")).unwrap();
+        let u = codex_usage(d.path(), now()).expect("codex is set up");
+        assert!(u.plan.is_none() && u.short.is_none() && u.weekly.is_none());
     }
 }

@@ -89,6 +89,10 @@ pub struct Session {
     pub transcript: Option<String>,
     /// The [job](crate::core::jobs) run that started it (`{ job, run }`); `null` when none.
     pub origin: Option<crate::core::jobs::Origin>,
+    /// The session that delegated this one (`bearclaw delegate`): its headline/handle, for the
+    /// "⇐ delegated from X" marker. `null` when it was not started by a delegation.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub delegated_from: Option<String>,
 }
 
 impl Default for Session {
@@ -117,6 +121,7 @@ impl Default for Session {
             model: None,
             transcript: None,
             origin: None,
+            delegated_from: None,
         }
     }
 }
@@ -237,6 +242,8 @@ pub struct Pane {
     pub session_name: String,
     /// The pane's `@bearclaw_job_run` option: the job run it belongs to (empty when none).
     pub job_run: String,
+    /// The pane's `@bearclaw_delegated_from` option: the session that delegated it (empty when none).
+    pub delegated_from: String,
 }
 
 /// A canned bearclaw from `BEARCLAW_FIXTURE=<path/to/sessions.json>`. Bypasses the
@@ -352,6 +359,9 @@ pub fn discover_checked() -> Result<Vec<Session>, String> {
             harness: Harness::Claude,
             transcript: None,
             origin,
+            delegated_from: pane
+                .map(|p| p.delegated_from.clone())
+                .filter(|s| !s.is_empty()),
         });
     }
     crate::core::context::apply_native_1m(out.iter_mut().filter_map(|s| s.context.as_mut()));
@@ -435,6 +445,9 @@ fn harness_session(
             .map(|p| p.session_name.clone())
             .filter(|w| !w.is_empty()),
         origin: pane.and_then(|p| crate::core::jobs::Origin::parse(&p.job_run)),
+        delegated_from: pane
+            .map(|p| p.delegated_from.clone())
+            .filter(|s| !s.is_empty()),
         title: t.and_then(|t| harness::first_prompt(p.harness, &t.path)),
         model: state.model.or_else(|| p.model_arg()),
         context: state.context,
@@ -508,13 +521,17 @@ impl Rung {
     }
 
     /// The strings a loose target may match on: what the bearclaw views *print* as
-    /// this session's identity, plus the Claude session name behind it. The name
-    /// stays in because it is still what `rename` reports and what a user who
-    /// knows their bearclaw by `app-9d` will type.
+    /// this session's identity, plus the Claude session name behind it, plus the
+    /// tmux session. The name stays in because it is still what `rename` reports and
+    /// what a user who knows their bearclaw by `app-9d` will type; the tmux session is
+    /// the stable handle the user chose with `--name` — it matters for Codex, whose
+    /// headline is the thread title Codex renames to, not the name you gave it.
     fn any(s: &Session, f: impl Fn(String) -> bool) -> bool {
         let headline = s.headline().to_lowercase();
         let name = s.name.as_deref().unwrap_or_default().to_lowercase();
-        f(headline) || (!name.is_empty() && f(name))
+        let tmux = s.tmux_session.as_deref().unwrap_or_default().to_lowercase();
+        let tmux_differs = !tmux.is_empty() && tmux != name;
+        f(headline) || (!name.is_empty() && f(name)) || (tmux_differs && f(tmux))
     }
 }
 
@@ -697,7 +714,7 @@ fn tmux_panes() -> HashMap<String, Pane> {
             "list-panes",
             "-a",
             "-F",
-            "#{pane_tty}\t#{session_name}:#{window_index}.#{pane_index}\t#{pane_id}\t#{window_name}\t#{session_name}\t#{@bearclaw_job_run}\t#{pane_pid}",
+            "#{pane_tty}\t#{session_name}:#{window_index}.#{pane_index}\t#{pane_id}\t#{window_name}\t#{session_name}\t#{@bearclaw_job_run}\t#{@bearclaw_delegated_from}\t#{pane_pid}",
         ])
         .output()
     else {
@@ -733,6 +750,7 @@ fn parse_pane(line: &str) -> Option<(String, Pane)> {
     // break on the `:` a session name is allowed to contain — ask tmux instead.
     let session_name = parts.next().unwrap_or("").to_string();
     let job_run = parts.next().unwrap_or("").to_string();
+    let delegated_from = parts.next().unwrap_or("").to_string();
     Some((
         ptty.to_string(),
         Pane {
@@ -741,6 +759,7 @@ fn parse_pane(line: &str) -> Option<(String, Pane)> {
             window_name,
             session_name,
             job_run,
+            delegated_from,
         },
     ))
 }
