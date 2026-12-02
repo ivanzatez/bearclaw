@@ -474,6 +474,11 @@ pub fn load_from(path: &Path) -> Loaded {
     out
 }
 
+/// `BEARCLAW_CONFIG` is process-global, so a test that points it at a fixture must hold this
+/// first — to serialise against other config-env tests and never read the developer's real config.
+#[cfg(test)]
+pub(crate) static TEST_ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 /// The config for this process, read once.
 pub fn load() -> &'static Loaded {
     static LOADED: OnceLock<Loaded> = OnceLock::new();

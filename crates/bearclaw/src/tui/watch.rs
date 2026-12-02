@@ -1788,9 +1788,11 @@ pub(crate) fn start_session(
             &backend::tmux_session_names(),
         )
     });
+    // The dashboard is long-running, so resolve the launch command from the config on disk,
+    // not the cache frozen at startup — a `harnesses.<id>.command` edit made since must count.
     let base = match harness {
-        Harness::Claude => crate::core::tools::without_model_env(&harness.command()),
-        _ => harness.command(),
+        Harness::Claude => crate::core::tools::without_model_env(&harness.command_fresh()),
+        _ => harness.command_fresh(),
     };
     let launcher = crate::cli::commands::with_model(&base, model);
     backend::spawn_tagged(

@@ -66,10 +66,9 @@ impl Harness {
         }
     }
 
-    /// The command that launches it in a spawned session. Claude: `BEARCLAW_CMD`, then
-    /// config `claude`; the others: config `harnesses.<id>.command`; else the bare name.
-    pub fn command(self) -> String {
-        let cfg = crate::core::config::get();
+    /// The launch command resolved against `cfg`. Claude: `BEARCLAW_CMD`, then config
+    /// `claude`; the others: config `harnesses.<id>.command`; else the bare name.
+    fn command_with(self, cfg: &crate::core::config::Config) -> String {
         let configured = match self {
             Harness::Claude => std::env::var("BEARCLAW_CMD")
                 .ok()
@@ -88,6 +87,23 @@ impl Harness {
                 // — tmux, launchd, a job runner. Falls back to the bare name when not found.
                 _ => crate::core::tools::resolve_binary(self.id(), None),
             })
+    }
+
+    /// The command that launches it in a spawned session, from the process's config cache.
+    ///
+    /// The cache is read once at startup, so a long-running process (the `watch`
+    /// dashboard) does not see a config edit made while it runs. A launch that must
+    /// honour such an edit uses [`command_fresh`](Self::command_fresh) instead.
+    pub fn command(self) -> String {
+        self.command_with(crate::core::config::get())
+    }
+
+    /// Like [`command`](Self::command) but reads the config file from disk, so an edit
+    /// made after the process started is honoured. Used by launches from the long-running
+    /// `watch` dashboard, where the cached config is frozen at startup.
+    pub fn command_fresh(self) -> String {
+        let loaded = crate::core::config::load_from(&crate::core::config::path());
+        self.command_with(&loaded.config)
     }
 
     /// The launcher for an *unattended* job (an analysis): the bare command plus whatever flag
@@ -1213,6 +1229,46 @@ mod tests {
             Harness::Pi.resume_command("pi", None, "s1"),
             "pi --session s1"
         );
+    }
+
+    // The `watch` dashboard is a long-running process, so a session launched from it must honour a
+    // `harnesses.codex.command` edit made since it started — hence it reads the config fresh from
+    // disk, not the startup cache. Without that, a Codex launch dropped the configured
+    // `--dangerously-bypass-approvals-and-sandbox` and asked for approval every turn.
+    #[test]
+    fn command_fresh_reflects_a_config_edit_after_startup() {
+        let _guard = crate::core::config::TEST_ENV_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("config.json");
+        // SAFETY: TEST_ENV_LOCK serialises every test that points BEARCLAW_CONFIG at a fixture, so
+        // the set/remove pair never races another reader, and the var scopes config to the tempdir.
+        unsafe { std::env::set_var("BEARCLAW_CONFIG", &file) };
+
+        // Before the edit: no configured command, so no bypass flag.
+        std::fs::write(&file, "{}").unwrap();
+        assert!(
+            !Harness::Codex
+                .command_fresh()
+                .contains("--dangerously-bypass-approvals-and-sandbox")
+        );
+
+        // The edit a running dashboard would otherwise miss is picked up on the next launch.
+        std::fs::write(
+            &file,
+            r#"{"harnesses":{"codex":{"command":"codex --dangerously-bypass-approvals-and-sandbox"}}}"#,
+        )
+        .unwrap();
+        let launcher = Harness::Codex.command_fresh();
+        assert_eq!(launcher, "codex --dangerously-bypass-approvals-and-sandbox");
+        // A picked model appends after the configured flags; it never replaces them.
+        assert_eq!(
+            crate::cli::commands::with_model(&launcher, Some("gpt-6.2-astra")),
+            "codex --dangerously-bypass-approvals-and-sandbox --model 'gpt-6.2-astra'"
+        );
+
+        unsafe { std::env::remove_var("BEARCLAW_CONFIG") };
     }
 
     fn proc_(pid: i64, cwd: &str, start: i64) -> Proc {
