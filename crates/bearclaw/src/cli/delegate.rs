@@ -18,7 +18,7 @@ use std::time::{Duration, Instant};
 use crate::cli::commands::{clean_model, with_model};
 use crate::core::discovery::{self, Backend, Session};
 use crate::core::harness::Harness;
-use crate::core::{backend, context, tools};
+use crate::core::{backend, tools};
 use crate::error::{Error, Result};
 
 /// `bearclaw delegate …`.
@@ -69,6 +69,7 @@ pub fn run(
     dir: Option<String>,
     name: Option<String>,
     wait: bool,
+    keep: bool,
     timeout: Option<u64>,
     action: Option<DelegateAction>,
 ) -> Result<()> {
@@ -137,6 +138,11 @@ pub fn run(
     if let Some(p) = &parent {
         mark_delegated_from(&handle, &delegator_label(p));
     }
+    // `--keep` opts the session out of auto-close: it stays open after it finishes, for a session
+    // the user means to keep working in.
+    if keep {
+        crate::core::delegation::mark_keep(&handle);
+    }
 
     if wait {
         let answer = wait_for_answer(&handle, harness, timeout.unwrap_or(DEFAULT_WAIT_SECS))?;
@@ -195,7 +201,7 @@ fn wait_for_answer(handle: &str, harness: Harness, timeout_secs: u64) -> Result<
         if let Some(s) = find_session(handle) {
             // Finished its turn (not still working) and has produced an answer.
             if s.status != "busy"
-                && let Some(answer) = session_answer(&s)
+                && let Some(answer) = crate::core::delegation::session_answer(&s)
             {
                 return Ok(answer);
             }
@@ -216,19 +222,23 @@ fn wait_for_answer(handle: &str, harness: Harness, timeout_secs: u64) -> Result<
     }
 }
 
-/// Print a delegated session's current answer (for `delegate result <handle>`).
+/// Print a delegated session's current answer (for `delegate result <handle>`). A live session is
+/// read from its transcript; a session that auto-closed when it finished is read from the saved
+/// answer the close kept under its handle.
 fn print_result(handle: &str) -> Result<()> {
-    let s = discovery::resolve(handle).map_err(Error::Other)?;
-    match session_answer(&s) {
-        Some(a) => {
-            println!("{a}");
-            Ok(())
-        }
-        None => Err(Error::Other(format!(
-            "no answer captured yet for {} — it has not finished a turn",
-            s.headline()
-        ))),
+    if let Ok(s) = discovery::resolve(handle)
+        && let Some(a) = crate::core::delegation::session_answer(&s)
+    {
+        println!("{a}");
+        return Ok(());
     }
+    if let Some(a) = crate::core::delegation::load_result(handle) {
+        println!("{a}");
+        return Ok(());
+    }
+    Err(Error::Other(format!(
+        "no answer captured for {handle} — it has not finished a turn, or was closed before it answered"
+    )))
 }
 
 /// The session whose tmux session is exactly `handle` (the stable delegation handle).
@@ -236,18 +246,4 @@ fn find_session(handle: &str) -> Option<Session> {
     discovery::discover()
         .into_iter()
         .find(|s| s.tmux_session.as_deref() == Some(handle))
-}
-
-/// A session's final answer from its transcript: Claude from `~/.claude`, Codex / pi from the
-/// transcript path discovery already found.
-fn session_answer(s: &Session) -> Option<String> {
-    match s.harness {
-        Harness::Claude => {
-            let sid = s.session_id.as_deref()?;
-            let path =
-                context::locate_transcript(&discovery::claude_home(), s.cwd.as_deref(), sid)?;
-            context::last_assistant_text(&path)
-        }
-        h => crate::core::harness::last_answer(h, Path::new(s.transcript.as_deref()?)),
-    }
 }

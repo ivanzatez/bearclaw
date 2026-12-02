@@ -10,6 +10,7 @@
 //! rule in `web/ui/src/lib/sessions.ts`. Keep the two in step.
 
 use crate::core::discovery::Session;
+use std::path::{Path, PathBuf};
 
 /// Does this session carry a (non-empty) delegated-from marker?
 pub fn is_delegated(s: &Session) -> bool {
@@ -108,6 +109,151 @@ pub fn fanout(parent: &Session, rows: &[Session]) -> Fanout {
     f
 }
 
+// --- Auto-close: a finished delegated session saves its answer and closes itself ---------------
+//
+// When a delegated (or Claw-spawned) session finishes its task, the dashboard's supervision pass
+// captures its final answer — so `bearclaw delegate result <handle>` keeps working after the
+// session is gone — and kills its tmux session (which ends the agent). It is left alone when it is
+// waiting on input/approval, when the user has opened or attached to it, or when it was started
+// with `--keep` (an `@bearclaw_keep` tmux option).
+
+/// A delegated session's final answer from its transcript (Claude from `~/.claude`, Codex / pi from
+/// the transcript discovery found): the same text `delegate --wait` prints and a job captures.
+pub fn session_answer(s: &Session) -> Option<String> {
+    use crate::core::harness::Harness;
+    match s.harness {
+        Harness::Claude => {
+            let sid = s.session_id.as_deref()?;
+            let path = crate::core::context::locate_transcript(
+                &crate::core::discovery::claude_home(),
+                s.cwd.as_deref(),
+                sid,
+            )?;
+            crate::core::context::last_assistant_text(&path)
+        }
+        h => crate::core::harness::last_answer(h, Path::new(s.transcript.as_deref()?)),
+    }
+}
+
+/// Where a closed delegated session's final answer is kept so `delegate result <handle>` still
+/// works after the session is gone: `$BEARCLAW_DELEGATE_RESULTS_DIR`, else
+/// `${XDG_STATE_HOME:-~/.local/state}/bearclaw/delegate-results`.
+pub fn results_dir() -> PathBuf {
+    if let Some(p) = std::env::var_os("BEARCLAW_DELEGATE_RESULTS_DIR").filter(|p| !p.is_empty()) {
+        return PathBuf::from(p);
+    }
+    std::env::var_os("XDG_STATE_HOME")
+        .filter(|p| !p.is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| {
+            crate::core::tools::home_dir()
+                .unwrap_or_default()
+                .join(".local/state")
+        })
+        .join("bearclaw/delegate-results")
+}
+
+/// The file a handle's saved answer lives in. The handle (a tmux session name) is reduced to a safe
+/// basename so both save and load resolve to the same path.
+fn result_file(handle: &str) -> PathBuf {
+    let safe: String = handle
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-') {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    results_dir().join(format!("{safe}.txt"))
+}
+
+/// Persist a delegated session's final answer under its handle (best effort).
+pub fn save_result(handle: &str, answer: &str) {
+    let path = result_file(handle);
+    if let Some(dir) = path.parent() {
+        let _ = std::fs::create_dir_all(dir);
+    }
+    let _ = std::fs::write(path, answer);
+}
+
+/// A previously saved final answer for `handle` (an auto-closed session's), if one was kept.
+pub fn load_result(handle: &str) -> Option<String> {
+    std::fs::read_to_string(result_file(handle))
+        .ok()
+        .filter(|s| !s.is_empty())
+}
+
+/// Read a session-level tmux option (`@name`) off `tmux_session`; None when unset or tmux errs.
+fn tmux_opt(tmux_session: &str, name: &str) -> Option<String> {
+    let out = crate::core::tools::tmux_cmd()
+        .args(["show-options", "-t", tmux_session, "-qv", name])
+        .output()
+        .ok()?;
+    let v = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    (!v.is_empty()).then_some(v)
+}
+
+/// Is a tmux client currently attached to `tmux_session`? (The user is looking at it.)
+fn is_attached(tmux_session: &str) -> bool {
+    crate::core::tools::tmux_cmd()
+        .args([
+            "display-message",
+            "-p",
+            "-t",
+            tmux_session,
+            "#{session_attached}",
+        ])
+        .output()
+        .ok()
+        .map(|o| {
+            let n = String::from_utf8_lossy(&o.stdout).trim().to_string();
+            !n.is_empty() && n != "0"
+        })
+        .unwrap_or(false)
+}
+
+/// Set a session-level tmux flag (best effort).
+fn set_flag(tmux_session: &str, name: &str, value: &str) {
+    let _ = crate::core::tools::tmux_cmd()
+        .args(["set-option", "-t", tmux_session, name, value])
+        .status();
+}
+
+/// Flag a session as kept — never auto-closed (the `--keep` flag on `spawn` / `delegate`).
+pub fn mark_keep(tmux_session: &str) {
+    set_flag(tmux_session, "@bearclaw_keep", "1");
+}
+
+/// Flag a session as touched by the user (opened or attached), so it is never auto-closed.
+pub fn mark_touched(tmux_session: &str) {
+    set_flag(tmux_session, "@bearclaw_touched", "1");
+}
+
+/// May a *finished* delegated session be auto-closed now? It must not be flagged keep, must not
+/// have been opened/typed into by the user, and must not have a client attached right now. (The
+/// caller owns the rest: delegated, just went idle, and not waiting on input.)
+pub fn may_autoclose(s: &Session) -> bool {
+    let Some(ts) = s.tmux_session.as_deref().filter(|t| !t.is_empty()) else {
+        return false;
+    };
+    tmux_opt(ts, "@bearclaw_keep").is_none()
+        && tmux_opt(ts, "@bearclaw_touched").is_none()
+        && !is_attached(ts)
+}
+
+/// Save a finished delegated session's final answer (so `delegate result` still works) and close it
+/// — tmux kill-session ends the agent process. Returns the saved answer, or None when none was
+/// captured yet, in which case nothing is closed so the answer is never lost.
+pub fn capture_and_close(s: &Session) -> Option<String> {
+    let ts = s.tmux_session.as_deref().filter(|t| !t.is_empty())?;
+    let answer = session_answer(s)?;
+    save_result(ts, &answer);
+    let _ = crate::core::tmux::kill_session(ts);
+    Some(answer)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -197,5 +343,29 @@ mod tests {
         assert!(!is_delegated(&sess("x", Some("x"), "idle", None)));
         assert!(!is_delegated(&sess("x", Some("x"), "idle", Some("  "))));
         assert!(is_delegated(&sess("x", Some("x"), "idle", Some("parent"))));
+    }
+
+    // A closed delegated session's answer survives in the results store, so `delegate result`
+    // still prints it after the session (and its transcript access) is gone.
+    #[test]
+    fn a_saved_answer_round_trips_by_handle() {
+        let _guard = crate::core::config::TEST_ENV_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let dir = tempfile::tempdir().unwrap();
+        // SAFETY: the lock serialises every test that points an env var at a fixture.
+        unsafe { std::env::set_var("BEARCLAW_DELEGATE_RESULTS_DIR", dir.path()) };
+
+        assert!(load_result("deleg-120000").is_none());
+        save_result("deleg-120000", "the final answer");
+        assert_eq!(
+            load_result("deleg-120000").as_deref(),
+            Some("the final answer")
+        );
+        // An empty saved answer reads as "nothing captured", not an empty string.
+        save_result("deleg-120000", "");
+        assert!(load_result("deleg-120000").is_none());
+
+        unsafe { std::env::remove_var("BEARCLAW_DELEGATE_RESULTS_DIR") };
     }
 }

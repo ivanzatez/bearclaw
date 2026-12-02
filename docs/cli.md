@@ -47,7 +47,7 @@ the first rung with hits wins. Two hits on the same rung is an error that lists 
 | `bearclaw name [<target> \| --all] [--apply] [--refresh] [--no-tmux-sync]` | suggest a name from what the session is doing; only `--apply` sends it (through the same path as `rename`, tmux included). `--all` = every session with a derived (cwd+hash) name. A derived-name session alone in a tmux session somebody named (`bearclaw new fix-login`) adopts that name (`(tmux)`, no model call) instead of getting a generated one. `--refresh` ignores the cache |
 | `bearclaw group [-a, --all-hosts] [--json] [--apply] [--refresh] [--consolidate] [--input <file\|->] [--cached]` | sort sessions into work-stream groups (the web Board view) — see [Grouping](#grouping). Reads sessions and asks `claude -p`; never sends anything to a session |
 | `bearclaw group --rename <group id> --label <l>` / `--move <host/id> (--to <group id> \| --label <l>)` / `--create --label <l>` / `--delete <group id>` | edit the stored groups by hand (the Board's rename / drag'n'drop) — see [Grouping](#grouping) |
-| `bearclaw spawn [prompt] --dir <path> [--harness claude\|codex\|pi] [--name <n>] [--model <id>] [--backend iterm\|tmux] [--tmux-session <s>] [--window]` | start a new agent session in a new tab/pane. `--harness` picks the coding agent (default `claude`; see [Harnesses](#harnesses)). `--model <id>` runs `<harness> --model '<id>'` (letters, digits and `._[]-/:` only — pi's ids are `provider/model`; blank = the harness's default). `--name` is passed as `-n` to Claude and pi; Codex has no such flag (the tmux session carries the name). Default backend: tmux inside tmux, over ssh or off macOS; else iTerm. With tmux, each spawn gets its own tmux session (one session per job) named from `--name` or the dir's basename, sanitised like `bearclaw new`; a taken `--name` is an error, a taken basename is uniquified (`app-2`). `--tmux-session <s>` opens a window in `s` instead (created if missing) |
+| `bearclaw spawn [prompt] --dir <path> [--harness claude\|codex\|pi] [--name <n>] [--model <id>] [--backend iterm\|tmux] [--tmux-session <s>] [--window] [--keep]` | start a new agent session in a new tab/pane. `--harness` picks the coding agent (default `claude`; see [Harnesses](#harnesses)). `--model <id>` runs `<harness> --model '<id>'` (letters, digits and `._[]-/:` only — pi's ids are `provider/model`; blank = the harness's default). `--name` is passed as `-n` to Claude and pi; Codex has no such flag (the tmux session carries the name). Default backend: tmux inside tmux, over ssh or off macOS; else iTerm. With tmux, each spawn gets its own tmux session (one session per job) named from `--name` or the dir's basename, sanitised like `bearclaw new`; a taken `--name` is an error, a taken basename is uniquified (`app-2`). `--tmux-session <s>` opens a window in `s` instead (created if missing). Run from inside a session, the new one is [delegated from](#delegation) it (groups under its row) and [closes itself](#delegation) when done; `--keep` opts out of that auto-close |
 | `bearclaw harness list [--json] [--no-models]` | the [harnesses](#harnesses) on this host: id, label, launch command, `installed`, and the models each offers for a picker. `-H <host>` asks another machine |
 | `bearclaw spawn --from <target> [prompt] [--name <n>] [--model <id>] [--backend …]` | continue a session's work in a new one: same host (with `-H`, the host the session is on) and its cwd (`--dir` overrides), first prompt = its [brief](#briefs)'s continue prompt, then a blank line and `prompt`. The prompt goes through a file under `~/.claude/bearclaw-handoffs/`, like a handoff. Errors when the session has no brief yet. `-n` prints the launch command and the prompt and writes nothing |
 | `bearclaw handoff [brief] [--file <f\|->] --dir <path> [--harness <h>] [--name <n>] [--model <id>] [--tmux-session <s>] [--tab] [--no-wait]` | start a new session in another window seeded with a brief (saved under `~/.claude/bearclaw-handoffs/`); waits until it registers. Same tmux placement as `spawn` |
@@ -95,8 +95,8 @@ dashboard remembers it in `${XDG_STATE_HOME:-~/.local/state}/bearclaw/spawn-pref
 
 ### Delegation
 
-`bearclaw delegate "<task>" --harness <h> [--model <id>]` hands a task to another agent or model and
-gets the result back — "give this to Codex", "let Claude Opus do this". It starts an ordinary,
+`bearclaw delegate "<task>" --harness <h> [--model <id>] [--wait] [--keep]` hands a task to another
+agent or model and gets the result back — "give this to Codex", "let Claude Opus do this". It starts an ordinary,
 visible tmux session on the chosen harness (it shows up in `list` and the web) and runs it
 autonomously — the same no-prompt flag analyses use (`--dangerously-skip-permissions` for Claude,
 `--dangerously-bypass-approvals-and-sandbox` for Codex) — so the work finishes without someone
@@ -128,6 +128,17 @@ assistant message of the transcript, the way a job captures a report; `--timeout
 it (default 1800). Without `--wait` the command prints the session handle and returns;
 `bearclaw delegate result <handle>` fetches the answer later. A session blocked on a human despite
 the autonomous launcher is reported, not waited on.
+
+**Auto-close.** A delegated session (and a `spawn` from inside a session — same marker) **closes
+itself when it finishes its task**: the supervision pass in `watch` saves its final answer under its
+handle (`$BEARCLAW_DELEGATE_RESULTS_DIR`, else `${XDG_STATE_HOME:-~/.local/state}/bearclaw/delegate-results/<handle>.txt`)
+and kills its tmux session, which ends the agent. `bearclaw delegate result <handle>` reads the live
+transcript while the session runs and falls back to that saved answer once it is gone, so the result
+is never lost. A session is **left open** when it is waiting on input/approval, when a client is
+attached or the user has opened it in the dashboard (an `@bearclaw_touched` tmux option), or when it
+was started with **`--keep`** (an `@bearclaw_keep` option) — for a session the user means to keep
+working in. Auto-close runs only while a `watch` process (the dashboard or the notify-only loop) is
+supervising. The decision lives in `core::delegation` beside the grouping rule.
 
 The skill that teaches this to the agents installs with `bearclaw skill install`: the Claude Code
 skill and, when Codex is set up here, a managed block in `$CODEX_HOME/AGENTS.md`. Both say to

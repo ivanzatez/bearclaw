@@ -598,7 +598,12 @@ fn default_backend() -> Backend {
     }
 }
 
-pub fn spawn(prompt: Option<String>, from: Option<String>, opts: SpawnOpts) -> Result<()> {
+pub fn spawn(
+    prompt: Option<String>,
+    from: Option<String>,
+    keep: bool,
+    opts: SpawnOpts,
+) -> Result<()> {
     if let Some(src) = from {
         return spawn_from(&src, prompt, opts);
     }
@@ -644,6 +649,10 @@ pub fn spawn(prompt: Option<String>, from: Option<String>, opts: SpawnOpts) -> R
     )?;
     if let (Some(p), Some(ts)) = (&parent, &tmux) {
         crate::cli::delegate::mark_delegated_from(ts, &crate::cli::delegate::delegator_label(p));
+    }
+    // `--keep` opts the session out of auto-close when it finishes (for work the user keeps).
+    if keep && let Some(ts) = &tmux {
+        crate::core::delegation::mark_keep(ts);
     }
     if prompt.is_empty() {
         println!("{desc} in {}", home_rel(&dir));

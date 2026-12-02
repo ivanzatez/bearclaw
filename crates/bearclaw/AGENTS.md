@@ -35,6 +35,11 @@ bearclaw delegate "<task>" --harness <claude|codex|pi> [--model <id>] [--dir <pa
 - A session you delegate does not get its own row in the dashboard's Sessions list — it groups under
   you (a "⤷ N" badge), and its waiting/finished pings reach the user through your row. The user opens
   your session to see, open, peek or close the sessions you delegated.
+- A delegated session **closes itself when it finishes its task**: its final answer is saved (so
+  `bearclaw delegate result <handle>` still works afterwards) and its session is killed. It stays open
+  if it is waiting on input, if the user opened or typed into it, or if you passed `--keep`. Leave your
+  result as your last message so it is captured. For a long task the user wants to stay in, pass
+  `--keep` and don't assume it was closed.
 
 **Only delegate when the user asks for it.** Don't hand your own work to another agent on your own
 initiative. When the user does ask, the phrasing is the instruction: build the command and run it;

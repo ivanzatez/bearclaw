@@ -178,6 +178,27 @@ fn tick(state: &mut State, stuck_secs: i64) -> (Vec<Session>, Vec<Ev>) {
             push("＋", format!("{evlabel} appeared"));
         }
 
+        // A finished delegated child closes itself: save its answer (so `delegate result` keeps
+        // working after it is gone) and kill its session — unless it is waiting on input, was
+        // opened/typed into by the user, or was started with `--keep`. If its answer has not landed
+        // in the transcript yet, stay "busy" in our record so the next pass retries rather than
+        // missing the one-shot busy→idle transition.
+        let mut pending_close = false;
+        if prev.status == "busy"
+            && r.status == "idle"
+            && !r.is_waiting()
+            && !is_fixture()
+            && crate::core::delegation::is_delegated(r)
+            && crate::core::delegation::may_autoclose(r)
+        {
+            if crate::core::delegation::capture_and_close(r).is_some() {
+                push("✕", format!("{evlabel} done — closed, answer saved"));
+                state.remove(&key);
+                continue;
+            }
+            pending_close = true;
+        }
+
         // Stuck: idle past the threshold and blocked on a prompt — check once per idle episode.
         let idle_secs = r.updated_at.map(|u| (now_ms() - u) / 1000).unwrap_or(0);
         let mut stuck_notified = prev.stuck_notified && r.status == "idle";
@@ -201,7 +222,13 @@ fn tick(state: &mut State, stuck_secs: i64) -> (Vec<Session>, Vec<Ev>) {
         state.insert(
             key,
             Prev {
-                status: r.status.clone(),
+                // A finished child still awaiting its answer stays "busy" here, so the next pass
+                // sees the busy→idle transition again and retries the close.
+                status: if pending_close {
+                    "busy".to_string()
+                } else {
+                    r.status.clone()
+                },
                 stuck_notified: if r.status == "busy" {
                     false
                 } else {
@@ -1696,9 +1723,12 @@ fn open_session(r: &Session, dash: &mut Dash, log: &mut Vec<Ev>) {
     if r.backend == crate::core::discovery::Backend::Tmux
         && !is_fixture()
         && let Some(ts) = r.tmux_session.clone()
-        && open_tmux(&ts, r.session_id.clone(), dash, log)
     {
-        return;
+        // The user opened it: never auto-close a session they have stepped into.
+        crate::core::delegation::mark_touched(&ts);
+        if open_tmux(&ts, r.session_id.clone(), dash, log) {
+            return;
+        }
     }
     if let Err(e) = backend::focus(r) {
         log.insert(0, Ev::now("✕", format!("focus failed: {e}")));

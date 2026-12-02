@@ -279,6 +279,9 @@ enum Commands {
         /// Open a new window instead of a tab (iterm backend only)
         #[arg(long)]
         window: bool,
+        /// Keep the session open when it finishes (opt out of auto-close; for work you keep)
+        #[arg(long)]
+        keep: bool,
     },
 
     /// Coding-agent harnesses on this host (claude, codex, pi): installed, command, models
@@ -541,6 +544,9 @@ enum Commands {
         /// Wait for the session to finish its turn, then print its final answer
         #[arg(long)]
         wait: bool,
+        /// Keep the session open when it finishes (opt out of auto-close; for work you keep)
+        #[arg(long)]
+        keep: bool,
         /// How long `--wait` polls before giving up, in seconds (default 1800)
         #[arg(long)]
         timeout: Option<u64>,
@@ -1274,9 +1280,11 @@ set one with: bearclaw config set hosts.{h}.ssh <alias>"
             harness,
             tmux_session,
             window,
+            keep,
         } => commands::spawn(
             prompt,
             from,
+            keep,
             commands::SpawnOpts {
                 dir,
                 backend: backend.map(Into::into),
@@ -1603,9 +1611,12 @@ set one with: bearclaw config set hosts.{h}.ssh <alias>"
             dir,
             name,
             wait,
+            keep,
             timeout,
             action,
-        } => delegate_cmd::run(prompt, harness, model, dir, name, wait, timeout, action)?,
+        } => delegate_cmd::run(
+            prompt, harness, model, dir, name, wait, keep, timeout, action,
+        )?,
         Commands::Mcp {
             http,
             bind,
