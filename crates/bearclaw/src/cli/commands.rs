@@ -625,7 +625,13 @@ pub fn spawn(prompt: Option<String>, from: Option<String>, opts: SpawnOpts) -> R
         );
         return Ok(());
     }
-    let desc = backend::spawn(
+    // A spawn launched from inside a supervised session (Claw and other agents run
+    // `bearclaw spawn`) belongs to that session: mark it delegated from its parent so it groups
+    // under that row instead of cluttering the Sessions list. A spawn from a plain terminal has
+    // no parent session and stays a top-level row. `--name` still sets the display name.
+    let parent = crate::cli::delegate::delegating_session();
+    let tag = crate::core::jobs::Tag::from_env();
+    let (desc, tmux) = backend::spawn_tagged(
         backend_kind,
         &dir,
         Prompt::Inline(&prompt),
@@ -634,7 +640,11 @@ pub fn spawn(prompt: Option<String>, from: Option<String>, opts: SpawnOpts) -> R
         opts.window,
         &launcher,
         opts.harness,
+        tag.as_ref(),
     )?;
+    if let (Some(p), Some(ts)) = (&parent, &tmux) {
+        crate::cli::delegate::mark_delegated_from(ts, &crate::cli::delegate::delegator_label(p));
+    }
     if prompt.is_empty() {
         println!("{desc} in {}", home_rel(&dir));
     } else {

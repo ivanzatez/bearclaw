@@ -107,6 +107,11 @@ The delegated session is marked **delegated from** the session that ran the comm
 `@bearclaw_delegated_from` tmux option, surfaced as `delegated_from` in `list --json` and the web
 (the delegating session is found by its process tree, or `$TMUX_PANE` when a sandbox hides it).
 
+`bearclaw spawn` run from inside a session (Claw, or any supervised agent, starting a helper) is
+marked the same way: the new session is delegated from its spawner and groups under that row rather
+than taking a top-level one. A `spawn` from a plain terminal has no spawning session, so it stays a
+top-level row as before. `--name` still sets the new session's display name.
+
 A delegated session is a detail of the one that started it, not a peer in the list. The Sessions
 list (dashboard and web) hides it from the top level and puts a **⤷ N** badge on the parent — the
 count of its delegated children, coloured by the most urgent one (waiting › busy › idle). Open the

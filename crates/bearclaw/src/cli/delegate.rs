@@ -157,7 +157,7 @@ pub fn run(
 /// which works for a Claude session running the command directly; then, as a fallback, the tmux
 /// pane in `$TMUX_PANE` — Codex runs a command in its own pane but behind a sandbox wrapper the
 /// pid walk cannot see through, yet the pane id still rides in the environment.
-fn delegating_session() -> Option<Session> {
+pub(crate) fn delegating_session() -> Option<Session> {
     if let Some(s) = discovery::origin() {
         return Some(s);
     }
@@ -168,7 +168,7 @@ fn delegating_session() -> Option<Session> {
 }
 
 /// A short identifier for the delegating session, for the marker.
-fn delegator_label(s: &Session) -> String {
+pub(crate) fn delegator_label(s: &Session) -> String {
     s.tmux_session
         .clone()
         .filter(|t| !t.is_empty())
@@ -176,7 +176,7 @@ fn delegator_label(s: &Session) -> String {
 }
 
 /// Set the `@bearclaw_delegated_from` tmux option on the delegated session (best effort).
-fn mark_delegated_from(tmux_session: &str, from: &str) {
+pub(crate) fn mark_delegated_from(tmux_session: &str, from: &str) {
     let _ = crate::core::tools::tmux_cmd()
         .args([
             "set-option",

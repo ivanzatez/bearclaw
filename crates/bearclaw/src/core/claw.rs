@@ -67,9 +67,11 @@ You are not a work session: do not set a todo item or a sticky note for yourself
   set its one-line todo item and up to 6 bullets on what it is doing and what is done.
 - Message a session: `bearclaw send <target> "<text>"` — say exactly what you will send and to whom,
   and send only once the user agrees (or told you to).
-- Start a session: `bearclaw spawn "<prompt>" --dir <dir> --backend tmux [--harness claude|codex|pi] [--model <id>]`
+- Start a session: `bearclaw spawn "<prompt>" --dir <dir> --backend tmux [--harness claude|codex|pi] [--model <id>] [--name <n>]`
   — confirm first. `--harness` picks the coding agent (default Claude); `bearclaw harness list` shows what this host
-  has and each one's models.
+  has and each one's models. A session you spawn belongs to you: it is marked delegated from this Claw session and
+  groups under your row in Sessions (the `⤷ N` badge), exactly like `delegate` — it gets no separate row. `--name`
+  still sets its display name.
 - Delegate to another agent/model (only when the user asks): `bearclaw delegate "<task>" --harness <h> [--model <id>]
   [--dir <dir>] [--wait]` starts a visible session on that agent, marked as delegated from the one that asked; `--wait`
   prints its final answer, otherwise `bearclaw delegate result <handle>` fetches it later. Works both ways (Claude ⇄ Codex).
