@@ -839,19 +839,58 @@ pub fn state(h: Harness, path: &Path) -> State {
         };
     };
     match h {
-        Harness::Codex => codex_state(&text),
+        Harness::Codex => codex_state_widening(path, &text),
         Harness::Pi => pi_state(&text),
         Harness::Claude => State::default(),
     }
 }
 
+/// Codex status from the tail, but a long turn whose `task_started` sits before the 512 KB tail must
+/// not read as idle. [`codex_state_seen`] reports whether the text held a turn boundary
+/// (`task_started` / `task_complete` / `turn_aborted`); when the tail held none but there was turn
+/// activity, the boundary is further back, so read progressively more of the file to find it. If no
+/// boundary turns up even in the widest read, the session is clearly mid-turn (activity with no
+/// completion) — report busy rather than default to idle.
+fn codex_state_widening(path: &Path, tail_text: &str) -> State {
+    let (st, saw_boundary, saw_activity) = codex_state_seen(tail_text);
+    if st.status != "idle" || saw_boundary || !saw_activity {
+        return st;
+    }
+    for max in [2 * 1024 * 1024, 8 * 1024 * 1024] {
+        let Some(wider) = tail(path, max) else { break };
+        let (st2, saw2, _) = codex_state_seen(&wider);
+        if saw2 {
+            return st2;
+        }
+        // `tail` returned the whole file (shorter than the cap): no boundary exists to find.
+        if (wider.len() as u64) < max {
+            break;
+        }
+    }
+    // Activity but no `task_started`/`task_complete` anywhere we read ⇒ a turn is in progress.
+    State {
+        status: "busy".into(),
+        ..st
+    }
+}
+
+#[cfg(test)]
 fn codex_state(text: &str) -> State {
+    codex_state_seen(text).0
+}
+
+/// `(state, saw_boundary, saw_activity)`: `saw_boundary` is whether a `task_started` /
+/// `task_complete` / `turn_aborted` was seen (the turn's start or end), `saw_activity` whether any
+/// turn event at all was (so a brand-new session with only metadata still reads as idle, not busy).
+fn codex_state_seen(text: &str) -> (State, bool, bool) {
     let mut st = State {
         status: "idle".into(),
         ..Default::default()
     };
     let mut window = None;
     let mut used = None;
+    let mut saw_boundary = false;
+    let mut saw_activity = false;
     for line in text.lines() {
         let Ok(v) = serde_json::from_str::<Value>(line) else {
             continue;
@@ -862,6 +901,10 @@ fn codex_state(text: &str) -> State {
             .and_then(|p| p.get("type"))
             .and_then(Value::as_str)
             .unwrap_or("");
+        // A turn's work shows up as event_msg / response_item lines; metadata and config do not.
+        if matches!(kind, "event_msg" | "response_item") {
+            saw_activity = true;
+        }
         match (kind, ptype) {
             ("turn_context", _) => {
                 if let Some(m) = p.and_then(|p| p.get("model")).and_then(Value::as_str) {
@@ -871,10 +914,12 @@ fn codex_state(text: &str) -> State {
             ("event_msg", "task_started") => {
                 st.status = "busy".into();
                 st.waiting_for = None;
+                saw_boundary = true;
             }
             ("event_msg", "task_complete" | "turn_aborted") => {
                 st.status = "idle".into();
                 st.waiting_for = None;
+                saw_boundary = true;
             }
             ("event_msg", t) if t.ends_with("approval_request") || t == "request_user_input" => {
                 st.status = "waiting".into();
@@ -909,7 +954,7 @@ fn codex_state(text: &str) -> State {
     if let (Some(u), Some(w)) = (used, window) {
         st.context = Some(ContextUsage::new(u, w, st.model.clone()));
     }
-    st
+    (st, saw_boundary, saw_activity)
 }
 
 fn pi_state(text: &str) -> State {
@@ -1232,6 +1277,53 @@ mod tests {
         let c = st.context.unwrap();
         assert_eq!((c.used, c.window, c.pct), (25840, 258400, 10));
         assert_eq!(st.model.as_deref(), Some("gpt-6"));
+    }
+
+    #[test]
+    fn codex_status_survives_a_task_started_before_the_512kb_tail() {
+        // A long turn: the only `task_started` is at the top of the file, and everything after it
+        // (well past 512 KB) is activity with no turn completion. The 512 KB tail alone reads as
+        // idle; `state` must widen the read, find the boundary, and report busy.
+        let dir = tempfile::tempdir().unwrap();
+        let f = dir.path().join("rollout-big.jsonl");
+        let mut body = String::new();
+        body.push_str(r#"{"type":"event_msg","payload":{"type":"task_started"}}"#);
+        body.push('\n');
+        let filler = "x".repeat(900);
+        for i in 0..900 {
+            // `response_item` lines are turn activity but never a boundary.
+            body.push_str(&format!(
+                r#"{{"type":"response_item","payload":{{"type":"message","n":{i},"text":"{filler}"}}}}"#
+            ));
+            body.push('\n');
+        }
+        assert!(
+            body.len() as u64 > 512 * 1024,
+            "transcript must exceed the tail"
+        );
+        std::fs::write(&f, &body).unwrap();
+        assert_eq!(state(Harness::Codex, &f).status, "busy");
+
+        // Control: the same shape but the turn finished — `task_complete` is within the tail, so the
+        // status is idle and no widening second-guesses it.
+        body.push_str(r#"{"type":"event_msg","payload":{"type":"task_complete"}}"#);
+        body.push('\n');
+        std::fs::write(&f, &body).unwrap();
+        assert_eq!(state(Harness::Codex, &f).status, "idle");
+
+        // A fresh session with only metadata (no turn activity) stays idle, never busy.
+        let g = dir.path().join("rollout-fresh.jsonl");
+        std::fs::write(
+            &g,
+            concat!(
+                r#"{"type":"session_meta","payload":{"id":"c1","cwd":"/w"}}"#,
+                "\n",
+                r#"{"type":"turn_context","payload":{"model":"gpt-6"}}"#,
+                "\n"
+            ),
+        )
+        .unwrap();
+        assert_eq!(state(Harness::Codex, &g).status, "idle");
     }
 
     #[test]
