@@ -19,8 +19,8 @@ Run `bearclaw` in a terminal. The tabs along the top are **Sessions · Claw · P
 Reminders · Analysis · Memory · QA · Settings**. Switch with Tab / Shift+Tab, Shift+←/→, or a click.
 
 **Sessions.** Every live session, whether it is working, idle or waiting on you, how full its
-context is, and the sticky note it keeps about its own progress. Enter opens a tmux session
-inside the dashboard as a full terminal, where Shift+Enter gives a newline and dragging the mouse
+context is, and the sticky note it keeps about its own progress. Enter opens the shared chat for an idle Claude or Codex tmux session. Type `/model` to switch models.
+Press `o` to open its original terminal, where Shift+Enter gives a newline and dragging the mouse
 selects and copies text. Ctrl+L takes you back to the list while the session keeps running. `c`
 starts a new session.
 

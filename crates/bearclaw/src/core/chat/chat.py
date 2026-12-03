@@ -1,5 +1,6 @@
 """Private, durable conversation history and the two local CLI adapters."""
 
+import fcntl
 import hashlib
 import os
 import shlex
@@ -37,7 +38,6 @@ class Chat:
         self.path = root / (hashlib.sha256(key.encode()).hexdigest() + ".sqlite3")
         if source.get("saved") and not self.path.is_file():
             raise ValueError("No saved shared chat with that ID.")
-        import fcntl
 
         self.lock = self.path.with_suffix(".lock").open("a")
         try:
@@ -87,6 +87,17 @@ class Chat:
                 self.db.execute(
                     "INSERT INTO settings VALUES ('cwd',?)", (str(self.cwd),)
                 )
+        self.turn_lock = None
+        self.activity_path = None
+        sid = source.get("id") or ""
+        if (
+            0 < len(sid) <= 128
+            and sid.isascii()
+            and all(c.isalnum() or c == "-" for c in sid)
+        ):
+            activity = root / "activity"
+            activity.mkdir(mode=0o700, exist_ok=True)
+            self.activity_path = activity / sid
         self.proc = None
 
     def choose(self, agent, model):
@@ -168,8 +179,17 @@ class Chat:
                 start_new_session=True,
                 umask=self.child_umask,
             )
+        if self.activity_path:
+            self.turn_lock = self.activity_path.open("a")
+            fcntl.flock(self.turn_lock, fcntl.LOCK_EX)
         self.append("user", message)
         return self.proc
+
+    def finish_turn(self):
+        if self.turn_lock:
+            self.turn_lock.close()
+            self.turn_lock = None
+        self.proc = None
 
     def stop(self):
         if self.proc and self.proc.poll() is None:

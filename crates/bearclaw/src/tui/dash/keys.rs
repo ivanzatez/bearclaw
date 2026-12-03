@@ -19,6 +19,7 @@ pub enum Action {
     Down,
     /// Focus the terminal of the currently selected session.
     Focus,
+    NativeTerminal,
     /// Select row `n` (0-based) **and** focus it — one keypress, one tap. The
     /// gutter shows `n + 1`, so `1` is the first row and `0` the tenth.
     JumpTo(usize),
@@ -127,9 +128,8 @@ pub fn action(k: KeyEvent) -> Action {
         KeyCode::Down | KeyCode::Char('j') => Action::Down,
         // Enter is unreliable over some mobile SSH clients, so give Focus four
         // more ways in — space is the easiest thing to hit on a phone keyboard.
-        KeyCode::Enter | KeyCode::Char(' ') | KeyCode::Char('l') | KeyCode::Char('o') => {
-            Action::Focus
-        }
+        KeyCode::Char('o') => Action::NativeTerminal,
+        KeyCode::Enter | KeyCode::Char(' ') | KeyCode::Char('l') => Action::Focus,
         KeyCode::Char(c @ '1'..='9') => Action::JumpTo(c as usize - '1' as usize),
         KeyCode::Char('0') => Action::JumpTo(9),
         _ => Action::None,
@@ -191,7 +191,7 @@ mod tests {
         assert_eq!(bare(KeyCode::Enter), Action::Focus);
         assert_eq!(bare(KeyCode::Char(' ')), Action::Focus);
         assert_eq!(bare(KeyCode::Char('l')), Action::Focus);
-        assert_eq!(bare(KeyCode::Char('o')), Action::Focus);
+        assert_eq!(bare(KeyCode::Char('o')), Action::NativeTerminal);
         assert_eq!(ctrl('j'), Action::Focus);
     }
 

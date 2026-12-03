@@ -244,6 +244,7 @@ fn tick(state: &mut State, stuck_secs: i64) -> (Vec<Session>, Vec<Ev>) {
         }
     }
     save_state(state);
+    crate::core::chat_activity::stamp(&mut rows);
     // A session blocked on the user is the one thing worth seeing first; sort_by_key
     // is stable, so within each group the registry's recency order survives.
     rows.sort_by_key(|r| !r.is_waiting());
@@ -1228,7 +1229,7 @@ fn run_tui(o: WatchOpts) -> Result<()> {
                     crate::core::harness::Harness::Claude | crate::core::harness::Harness::Codex
                 )
             {
-                match shared_chat_target(&sid, &t.session, row.handle.as_deref()) {
+                match shared_chat_target(&sid, &t.session, row.handle.as_deref(), true) {
                     Ok(target) => {
                         open_tmux(&target, Some(sid), &mut dash, &mut log);
                     }
@@ -1427,7 +1428,7 @@ fn run_tui(o: WatchOpts) -> Result<()> {
                         Some(r) => {
                             selected = Some(r.row_key());
                             let r = r.clone();
-                            open_session(&r, &mut dash, &mut log);
+                            open_session(&r, &mut dash, &mut log, false);
                         }
                         None => {
                             log.insert(0, Ev::now("·", "that session has ended".into()));
@@ -1536,16 +1537,16 @@ fn run_tui(o: WatchOpts) -> Result<()> {
                 selected = Some(visible[(sel + 1).min(visible.len() - 1)].row_key());
             }
             Action::Up | Action::Down => {}
-            Action::Focus => {
+            a @ (Action::Focus | Action::NativeTerminal) => {
                 if let Some(r) = visible.get(sel).cloned() {
-                    open_session(&r, &mut dash, &mut log);
+                    open_session(&r, &mut dash, &mut log, a == Action::NativeTerminal);
                 }
             }
             // Digit and tap indices are raw — re-clamp before trusting them.
             Action::JumpTo(idx) if idx < visible.len() => {
                 selected = Some(visible[idx].row_key());
                 let r = visible[idx].clone();
-                open_session(&r, &mut dash, &mut log);
+                open_session(&r, &mut dash, &mut log, false);
             }
             Action::JumpTo(_) => {}
             // Suggest-and-confirm, never auto-apply: `N` generates, the pinned
@@ -1807,6 +1808,7 @@ fn shared_chat_target(
     sid: &str,
     session: &str,
     pane: Option<&str>,
+    picker: bool,
 ) -> std::result::Result<String, String> {
     use crate::core::tools::tmux_cmd;
     if sid.is_empty() || !sid.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') {
@@ -1833,12 +1835,15 @@ fn shared_chat_target(
         .is_ok_and(|o| o.status.success())
     {
         let exe = std::env::current_exe().map_err(|e| e.to_string())?;
-        let out = tmux_cmd()
+        let mut command = tmux_cmd();
+        command
             .args(["new-session", "-d", "-s", &name])
             .arg(exe)
-            .args(["--local", "chat", sid, "--model-picker"])
-            .output()
-            .map_err(|e| e.to_string())?;
+            .args(["--local", "chat", sid]);
+        if picker {
+            command.arg("--model-picker");
+        }
+        let out = command.output().map_err(|e| e.to_string())?;
         if !out.status.success() {
             return Err(String::from_utf8_lossy(&out.stderr).into_owned());
         }
@@ -1846,19 +1851,29 @@ fn shared_chat_target(
     Ok(name)
 }
 
-fn open_session(r: &Session, dash: &mut Dash, log: &mut Vec<Ev>) {
+fn open_session(r: &Session, dash: &mut Dash, log: &mut Vec<Ev>, native: bool) {
     if r.backend == crate::core::discovery::Backend::Tmux
         && !is_fixture()
         && let Some(ts) = r.tmux_session.clone()
     {
         // The user opened it: never auto-close a session they have stepped into.
         crate::core::delegation::mark_touched(&ts);
-        if let Some(id) = &r.session_id {
-            let chat = format!("bc-chat-{id}");
+        if cfg!(unix)
+            && !native
+            && r.harness != crate::core::harness::Harness::Pi
+            && let Some(id) = &r.session_id
+        {
+            let name = format!("bc-chat-{id}");
             if crate::core::tools::tmux_cmd()
-                .args(["has-session", "-t", &format!("={chat}")])
+                .args(["has-session", "-t", &format!("={name}")])
                 .output()
                 .is_ok_and(|o| o.status.success())
+            {
+                if open_tmux(&name, Some(id.clone()), dash, log) {
+                    return;
+                }
+            } else if r.status == "idle"
+                && let Ok(chat) = shared_chat_target(id, &ts, r.handle.as_deref(), false)
                 && open_tmux(&chat, Some(id.clone()), dash, log)
             {
                 return;
@@ -2117,14 +2132,24 @@ fn draw_app(
                 .and_then(|n| n.todo.as_deref())
                 .map(|line| format!(" · {line}"))
                 .unwrap_or_default();
-        let header = if t.embed.alive() {
-            let switch = if t.session.starts_with("bc-chat-")
-                || rows.iter().any(|r| {
-                    t.id.is_some()
-                        && t.id == r.session_id
-                        && r.tmux_session.as_ref() == Some(&t.session)
-                        && r.harness != crate::core::harness::Harness::Pi
-                }) {
+        let header = if t.embed.alive() && t.session.starts_with("bc-chat-") {
+            let source = rows.iter().find(|r| t.id.is_some() && r.session_id == t.id);
+            let title = source
+                .map(Session::headline)
+                .unwrap_or_else(|| "Shared chat".into());
+            let activity = if source.is_some_and(|r| r.status == "busy") {
+                " · working"
+            } else {
+                ""
+            };
+            format!(" ⧉ {title}{activity}{doing} · ctrl+l back ")
+        } else if t.embed.alive() {
+            let switch = if rows.iter().any(|r| {
+                t.id.is_some()
+                    && t.id == r.session_id
+                    && r.tmux_session.as_ref() == Some(&t.session)
+                    && r.harness != crate::core::harness::Harness::Pi
+            }) {
                 " · ctrl+g shared chat/model"
             } else {
                 ""
@@ -2635,7 +2660,7 @@ fn render_help(f: &mut ratatui::Frame) {
         ("Tab ⇧Tab", "switch tab (also ⇧← ⇧→, or tap)"),
         ("d →", "open a session: screen, brief, send"),
         ("1-9 0", "jump to that row and focus it"),
-        ("⏎ ␣ l o", "open it (tmux: inside here)"),
+        ("⏎ / o", "open chat / original terminal"),
         ("ctrl+l", "back from an open session"),
         ("c", "start a new session"),
         ("ctrl+g", "choose Claw’s agent/model (Claw tab)"),

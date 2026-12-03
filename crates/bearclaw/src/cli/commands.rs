@@ -171,6 +171,7 @@ pub fn list_rows() -> Vec<Session> {
     if discovered {
         crate::core::snapshot::record_quietly(&rows);
     }
+    crate::core::chat_activity::stamp(&mut rows);
     let host = host_label();
     for r in rows.iter_mut() {
         r.host = Some(host.clone());

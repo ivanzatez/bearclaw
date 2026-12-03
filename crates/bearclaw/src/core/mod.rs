@@ -5,6 +5,7 @@ pub mod analysis;
 pub mod backend;
 pub mod brain;
 pub mod brief;
+pub mod chat_activity;
 pub mod claw;
 pub mod config;
 pub mod context;

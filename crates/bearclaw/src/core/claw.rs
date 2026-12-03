@@ -99,7 +99,7 @@ tab works too. On any tab the **⟳ refresh** button (top right) or `r` reloads 
 - **Sessions** — the live sessions. ↑/↓ (or `j`/`k`) to move, number keys `1`–`9` jump to a row.
   - **`c`** — start a new session: a small picker for the agent (Claude/Codex/…), its model and the directory
     (the last agent+model chosen is the default), then opens the session inside bearclaw.
-  - **Enter** (or `o`) on a tmux session opens it *inside* bearclaw as a full terminal; **Ctrl+L**
+  - **Enter** opens the shared chat for an idle Claude/Codex tmux session. Type `/model` to choose a model. **o** opens its original terminal; **Ctrl+L**
     (or clicking the header) goes back to the list and the session keeps running. An iTerm session
     just gets its tab focused instead.
   - **`d`** — open a session up close (its screen, brief, and a box to send it a message).
