@@ -100,7 +100,7 @@ pub fn run(
 
     let launcher = with_model(&autonomous_launcher(harness), model.as_deref());
     // The session that is delegating (the one this command was launched from), for the marker.
-    let parent = delegating_session();
+    let parent = delegating_parent();
     let name = name
         .map(|n| crate::core::tmux::sanitize_name(&n))
         .filter(|n| !n.is_empty())
@@ -130,14 +130,11 @@ pub fn run(
         &launcher,
         harness,
         None,
+        parent.as_deref(),
     )
     .map_err(|e| Error::Other(e.to_string()))?;
     let handle = tmux.unwrap_or(tmux_session);
 
-    // Mark the session as delegated from its parent (surfaced in list / web as "⇐ from X").
-    if let Some(p) = &parent {
-        mark_delegated_from(&handle, &delegator_label(p));
-    }
     // `--keep` opts the session out of auto-close: it stays open after it finishes, for a session
     // the user means to keep working in.
     if keep {
@@ -163,35 +160,80 @@ pub fn run(
 /// which works for a Claude session running the command directly; then, as a fallback, the tmux
 /// pane in `$TMUX_PANE` — Codex runs a command in its own pane but behind a sandbox wrapper the
 /// pid walk cannot see through, yet the pane id still rides in the environment.
-pub(crate) fn delegating_session() -> Option<Session> {
-    if let Some(s) = discovery::origin() {
-        return Some(s);
+pub(crate) fn delegating_parent() -> Option<String> {
+    let source = std::env::var("BEARCLAW_SHARED_PARENT").ok().filter(|id| {
+        !id.is_empty()
+            && id.len() <= 128
+            && id.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'-')
+    });
+    if let Some(id) = source {
+        return Some(id);
     }
-    let pane = std::env::var("TMUX_PANE").ok().filter(|p| !p.is_empty())?;
-    discovery::discover()
-        .into_iter()
-        .find(|s| s.handle.as_deref() == Some(pane.as_str()))
+    if let Some(s) = discovery::origin() {
+        return Some(delegator_label(&s));
+    }
+    if let Some(pane) = std::env::var("TMUX_PANE").ok().filter(|s| {
+        s.strip_prefix('%')
+            .is_some_and(|n| n.parse::<u64>().is_ok())
+    }) {
+        if let Some(row) = discovery::discover()
+            .into_iter()
+            .find(|s| s.handle.as_deref() == Some(&pane))
+        {
+            return Some(delegator_label(&row));
+        }
+        let target = crate::core::tools::tmux_cmd()
+            .args([
+                "display-message",
+                "-p",
+                "-t",
+                &pane,
+                "#{pane_id} #{session_name}",
+            ])
+            .output()
+            .ok()?;
+        let text = std::str::from_utf8(&target.stdout).ok()?.trim();
+        if let Some((found, session)) = text.split_once(' ')
+            && found == pane
+            && target.status.success()
+        {
+            return shared_parent(session);
+        }
+    }
+    // Local shell sandboxes can filter both environment variables. A headless
+    // provider still descends from the shared editor's tmux pane process.
+    let procs = crate::core::procs::table();
+    let ancestors = crate::core::procs::ancestors(&procs, std::process::id().into(), 32);
+    let output = crate::core::tools::tmux_cmd()
+        .args(["list-panes", "-a", "-F", "#{pane_pid} #{session_name}"])
+        .output()
+        .ok()?;
+    let panes = String::from_utf8_lossy(&output.stdout);
+    ancestors.iter().find_map(|pid| {
+        panes.lines().find_map(|line| {
+            let (p, name) = line.split_once(' ')?;
+            (p.parse::<i64>().ok() == Some(*pid))
+                .then(|| shared_parent(name))
+                .flatten()
+        })
+    })
 }
 
-/// A short identifier for the delegating session, for the marker.
-pub(crate) fn delegator_label(s: &Session) -> String {
+fn shared_parent(session: &str) -> Option<String> {
+    if session == crate::core::claw::SHARED_SESSION {
+        return Some(crate::core::claw::SESSION.into());
+    }
+    session
+        .strip_prefix("bc-chat-")
+        .filter(|id| !id.is_empty())
+        .map(str::to_owned)
+}
+
+fn delegator_label(s: &Session) -> String {
     s.tmux_session
         .clone()
         .filter(|t| !t.is_empty())
         .unwrap_or_else(|| s.headline())
-}
-
-/// Set the `@bearclaw_delegated_from` tmux option on the delegated session (best effort).
-pub(crate) fn mark_delegated_from(tmux_session: &str, from: &str) {
-    let _ = crate::core::tools::tmux_cmd()
-        .args([
-            "set-option",
-            "-t",
-            tmux_session,
-            "@bearclaw_delegated_from",
-            from,
-        ])
-        .status();
 }
 
 /// Poll the delegated session until it has finished its turn, then return its final answer.

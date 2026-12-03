@@ -105,7 +105,7 @@ export function isDelegated(s: Pick<Session, 'delegated_from'>): boolean {
 
 /** Does `parent` answer to the `from` marker a child carries? (tmux session, else its headline.) */
 function answersTo(parent: Session, from: string): boolean {
-  return parent.tmux_session === from || sessionTitle(parent) === from
+  return parent.session_id === from || parent.tmux_session === from || sessionTitle(parent) === from
 }
 
 /** The still-running parent of a delegated child among `all`, or undefined (an orphan). */
@@ -148,17 +148,15 @@ export function groupDelegated(all: Session[]): { topLevel: Session[]; orphans: 
 /**
  * `host` null = every host. The "Scheduled" filter shows only job sessions; the others show the
  * rest, plus job sessions waiting on you. Delegated sessions group under the one that started them:
- * each parent carries its children in `delegated`, and an orphan (parent gone) stays in the list.
+ * each parent carries its children in `delegated`, and helpers stay off the list when their parent disappears.
  */
 export function listView(
   bearclaw: BearclawResponse | null | undefined,
   { query = '', host = null, status = 'all' }: { query?: string; host?: string | null; status?: StatusFilterId },
 ): ListView {
   const scoped = allSessions(bearclaw).filter((s) => host == null || s.host === host)
-  const { topLevel, orphans } = groupDelegated(scoped)
-  // Top level first, then orphans at the end so delegated work that lost its parent is never lost.
-  // A parent gets a shallow copy carrying its children, so the API cache is never mutated.
-  const grouped = [...topLevel, ...orphans].map((s) => {
+  const { topLevel } = groupDelegated(scoped)
+  const grouped = topLevel.map((s) => {
     const kids = delegatedChildren(s, scoped)
     return kids.length ? { ...s, delegated: kids } : s
   })
@@ -166,11 +164,7 @@ export function listView(
   const visible = matched.filter((s) => !hiddenAsScheduled(s))
   const scope = (f: StatusFilter) => (f.id === 'scheduled' ? matched : visible).filter(f.match)
   const counts = Object.fromEntries(STATUS_FILTERS.map((f) => [f.id, scope(f).length])) as Record<StatusFilterId, number>
-  // The only delegated rows left in `grouped` are orphans; keep them below the rest.
-  const inScope = scope(findStatusFilter(status))
-  const topRows = inScope.filter((s) => !isDelegated(s)).sort(byLastActivity)
-  const orphanRows = inScope.filter((s) => isDelegated(s)).sort(byLastActivity)
-  return { sessions: clusterByStack([...topRows, ...orphanRows]), counts }
+  return { sessions: clusterByStack(scope(findStatusFilter(status)).sort(byLastActivity)), counts }
 }
 
 /** Every session by status, job sessions included — the header's counters. */

@@ -22,7 +22,9 @@ pub fn is_delegated(s: &Session) -> bool {
 /// Does `parent` answer to the `from` marker a child carries? The marker is the parent's tmux
 /// session when it had one, else its headline (what `delegate` stamps).
 fn answers_to(parent: &Session, from: &str) -> bool {
-    parent.tmux_session.as_deref() == Some(from) || parent.headline() == from
+    parent.session_id.as_deref() == Some(from)
+        || parent.tmux_session.as_deref() == Some(from)
+        || parent.headline() == from
 }
 
 /// The parent row of a delegated child among `rows`, if that parent is still running.
@@ -71,6 +73,12 @@ pub fn partition(rows: &[Session]) -> (Vec<&Session>, Vec<&Session>) {
 pub fn visible(rows: &[Session]) -> Vec<Session> {
     let (top, orphans) = partition(rows);
     top.into_iter().chain(orphans).cloned().collect()
+}
+
+/// The Sessions tab always groups helpers; a hidden operator or closed parent
+/// does not turn its helpers into independent work sessions.
+pub fn dashboard_rows(rows: &[Session]) -> Vec<Session> {
+    rows.iter().filter(|s| !is_delegated(s)).cloned().collect()
 }
 
 /// A parent's delegated children, summed up for the "⤷ N" badge.
@@ -313,7 +321,8 @@ mod tests {
         assert_eq!(top.len(), 1);
         assert_eq!(orphans.len(), 1);
         assert_eq!(orphans[0].name.as_deref(), Some("lost-kid"));
-        // `visible` keeps top-level first, then the orphan.
+        assert_eq!(dashboard_rows(&rows).len(), 1);
+        // The CLI filtered listing keeps top-level first, then the orphan.
         let v = visible(&rows);
         assert_eq!(
             v.iter()

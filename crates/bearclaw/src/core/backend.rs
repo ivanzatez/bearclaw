@@ -873,6 +873,7 @@ pub fn spawn(
         launcher,
         harness,
         tag.as_ref(),
+        None,
     )
     .map(|(desc, _)| desc)
 }
@@ -892,6 +893,7 @@ pub fn spawn_tagged(
     launcher: &str,
     harness: Harness,
     tag: Option<&crate::core::jobs::Tag>,
+    parent: Option<&str>,
 ) -> Result<(String, Option<String>)> {
     let backend = match (backend, tag) {
         (Backend::Iterm, Some(_)) => Backend::Tmux,
@@ -937,6 +939,26 @@ pub fn spawn_tagged(
                 )));
             }
             let win = String::from_utf8_lossy(&out.stdout).trim().to_string();
+            if let Some(parent) = parent {
+                // A window can share a tmux session with unrelated agents. Mark only
+                // its pane, before any agent can register and appear on the dashboard.
+                let marker = crate::core::tools::tmux_cmd()
+                    .args([
+                        "set-option",
+                        "-p",
+                        "-t",
+                        &win,
+                        "@bearclaw_delegated_from",
+                        parent,
+                    ])
+                    .output()?;
+                if !marker.status.success() {
+                    return Err(Error::Other(format!(
+                        "tmux could not mark the delegated pane: {}",
+                        String::from_utf8_lossy(&marker.stderr).trim()
+                    )));
+                }
+            }
             if let Some(t) = tag {
                 tag_pane(&win, t, &session, exists, name);
             }

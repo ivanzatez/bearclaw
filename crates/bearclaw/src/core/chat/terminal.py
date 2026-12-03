@@ -78,6 +78,24 @@ class Terminal:
             self.open_picker()
 
     def open_picker(self):
+        try:
+            result = subprocess.run(
+                [
+                    self.chat.config["binary"],
+                    "--local",
+                    "harness",
+                    "list",
+                    "--chat-only",
+                    "--json",
+                ],
+                check=True,
+                capture_output=True,
+                timeout=2,
+            )
+            self.chat.load_models(json.loads(result.stdout))
+            self.names = {(a, m): name for a, m, name in self.chat.models}
+        except (OSError, ValueError, KeyError, subprocess.SubprocessError):
+            pass  # The catalog from startup remains usable during a CLI update.
         self.picker_kind = "model"
         self.picker_rows = self.chat.models
         self.query = ""
@@ -212,7 +230,11 @@ class Terminal:
         if key == current.path.stem:
             return
         source = self.sources[key]
-        owner = os.environ.get("BEARCLAW_CHAT_DASHBOARD", "")
+        owner = (
+            ""
+            if current.config.get("operatorWorkspace")
+            else os.environ.get("BEARCLAW_CHAT_DASHBOARD", "")
+        )
         if not source.get("saved"):
             proc = subprocess.run(
                 [current.config["binary"], "--local", "list", "--json"],
@@ -248,6 +270,7 @@ class Terminal:
         self.notice = (
             "Interrupted turn · /recover to inspect" if other.interrupted() else ""
         )
+        other.bookmark_operator_chat()
         self.chat = other
         current.close()
         self.scroll = 0
@@ -628,6 +651,43 @@ class Terminal:
             self.query = query.strip()
             self.search_key = None
             self.pick = 0
+        elif command == "/agents":
+            try:
+                result = subprocess.run(
+                    [self.chat.config["binary"], "--local", "list", "--json"],
+                    check=True,
+                    capture_output=True,
+                    timeout=10,
+                )
+                rows = json.loads(result.stdout)
+                owner = self.chat.db.execute(
+                    "SELECT value FROM settings WHERE key='source_id'"
+                ).fetchone()
+                labels = {self.chat.path.stem}
+                if owner:
+                    labels.add(owner[0])
+                    labels.update(
+                        r.get("tmux_session")
+                        for r in rows
+                        if r.get("session_id") == owner[0] and r.get("tmux_session")
+                    )
+                if self.chat.config.get("operatorWorkspace"):
+                    labels.add("claw")
+                children = [r for r in rows if r.get("delegated_from") in labels]
+                lines = [
+                    f"{r.get('display_title') or r.get('name') or r.get('tmux_session')}  ·  {r.get('status')}"
+                    + "\n"
+                    + str(r.get("session_id") or r.get("tmux_session") or "")
+                    for r in children
+                ]
+                self.detail = (
+                    "Delegated sessions",
+                    "\n\n".join(lines) or "No live delegated sessions.",
+                    None,
+                )
+                self.detail_offset = 0
+            except (OSError, ValueError, subprocess.SubprocessError) as err:
+                self.notice = str(err)
         elif command == "/handoff":
             self.detail = (
                 "Shared handoff",
@@ -955,6 +1015,7 @@ def main():
         return
     config = json.loads(sys.argv[1])
     chat = Chat(config)
+    chat.bookmark_operator_chat()
     chat.child_umask = previous_umask
 
     def run(win):

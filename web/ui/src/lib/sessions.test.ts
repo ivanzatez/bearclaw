@@ -59,7 +59,7 @@ test('listView: flat, sorted by last activity, counts per status', () => {
   expect(v.counts).toEqual({ all: 3, waiting: 1, busy: 1, idle: 1, scheduled: 0 })
 })
 
-test('delegated sessions group under their parent, orphans stay at the bottom', () => {
+test('delegated sessions group under their parent; orphans stay off the list', () => {
   const f: BearclawResponse = {
     self: 'laptop',
     hosts: [
@@ -80,14 +80,13 @@ test('delegated sessions group under their parent, orphans stay at the bottom', 
   expect(isDelegated(all[0])).toBe(false)
 
   const v = listView(f, {})
-  // The two live children are hidden; the parent and the orphan remain, orphan last.
-  expect(v.sessions.map((x) => x.session_id)).toEqual(['p', 'orph'])
+  // The two live children are hidden; only the parent remains.
+  expect(v.sessions.map((x) => x.session_id)).toEqual(['p'])
   // The parent carries its children (in list order), the orphan carries none.
   const parent = v.sessions[0]
   expect(parent.delegated?.map((c) => c.session_id)).toEqual(['k1', 'k2'])
-  expect(v.sessions[1].delegated).toBeUndefined()
-  // Counts reflect what is shown (children excluded): parent idle + orphan busy.
-  expect(v.counts).toEqual({ all: 2, waiting: 0, busy: 1, idle: 1, scheduled: 0 })
+  // Counts reflect what is shown (children excluded): only the idle parent.
+  expect(v.counts).toEqual({ all: 1, waiting: 0, busy: 0, idle: 1, scheduled: 0 })
 
   // Direct helpers: a waiting child wins the badge; the orphan has no living parent.
   expect(delegatedChildren(all[0], all).map((c) => c.session_id)).toEqual(['k1', 'k2'])

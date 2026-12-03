@@ -19,16 +19,7 @@ class Chat:
         if not source.get("cwd") and not source.get("saved"):
             raise ValueError("The session working directory is unavailable.")
         self.cwd = Path(source.get("cwd") or ".").resolve(strict=True)
-        self.commands = {}
-        self.models = []
-        for harness in config["harnesses"]:
-            if harness["installed"]:
-                agent = harness["id"]
-                self.commands[agent] = shlex.split(harness["command"])
-                for model in harness["models"]:
-                    self.models.append((agent, model["id"], model["label"]))
-        if not self.models:
-            raise ValueError("Install Claude Code or Codex to open a shared chat.")
+        self.load_models(config["harnesses"])
         key = source.get("id") or str(self.cwd)
         root = (
             Path(os.environ.get("XDG_STATE_HOME") or Path.home() / ".local/state")
@@ -87,7 +78,10 @@ class Chat:
                 self.db.execute(
                     "INSERT INTO settings VALUES ('cwd',?)", (str(self.cwd),)
                 )
-                self.choose(agent, "")
+                if agent in self.commands:
+                    self.choose(agent, source.get("model") or "")
+                else:
+                    self.choose(self.models[0][0], "")
         cwd_row = self.db.execute(
             "SELECT value FROM settings WHERE key='cwd'"
         ).fetchone()
@@ -138,6 +132,28 @@ class Chat:
             self.db.execute(
                 "UPDATE turns SET state='interrupted',end_id=(SELECT max(id) FROM messages) WHERE state='running'"
             )
+
+    def load_models(self, harnesses):
+        commands = {}
+        models = []
+        for harness in harnesses:
+            if harness["installed"]:
+                agent = harness["id"]
+                commands[agent] = shlex.split(harness["command"])
+                for model in harness["models"]:
+                    models.append((agent, model["id"], model["label"]))
+        if not models:
+            raise ValueError("Install Claude Code or Codex to open a shared chat.")
+        self.commands, self.models = commands, models
+
+    def bookmark_operator_chat(self):
+        workspace = self.config.get("operatorWorkspace")
+        if workspace and Path(workspace).resolve() == self.cwd:
+            with tempfile.NamedTemporaryFile(
+                mode="w", dir=workspace, delete=False
+            ) as file:
+                file.write(self.path.stem)
+            os.replace(file.name, Path(workspace) / ".shared-chat")
 
     def set_permissions(self, ask):
         with self.db:
@@ -313,6 +329,13 @@ class Chat:
         env = os.environ.copy()
         for key in ("BEARCLAW_CHAT_DASHBOARD", "CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT"):
             env.pop(key, None)
+        if self.config.get("operatorWorkspace"):
+            env["BEARCLAW_SHARED_PARENT"] = "claw"
+        else:
+            source = self.db.execute(
+                "SELECT value FROM settings WHERE key='source_id'"
+            ).fetchone()
+            env["BEARCLAW_SHARED_PARENT"] = source[0] if source else self.path.stem
         with self.path.with_suffix(".turn").open("a") as guard:
             try:
                 fcntl.flock(guard, fcntl.LOCK_EX | fcntl.LOCK_NB)

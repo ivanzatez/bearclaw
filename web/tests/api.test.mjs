@@ -129,7 +129,7 @@ test('health and settings', async (t) => {
   assert.deepEqual(s.body.hosts, ['laptop', 'workstation']);
   assert.ok(s.body.quickReplies.length > 0);
   assert.deepEqual(s.body.models[0], { id: '', label: 'Default' });
-  assert.ok(s.body.models.some((m) => m.id === 'claude-haiku-4-5-20251001'));
+  assert.ok(s.body.models.some((m) => m.id === 'claude-fable-5-2'));
 });
 
 test('settings exposes web.models when configured', async () => {
@@ -137,6 +137,8 @@ test('settings exposes web.models when configured', async () => {
   const config = normalizeConfig({ self: 'solo', web: { models: [{ id: 'claude-sonnet-5', label: 'Sonnet' }, 'claude-opus-5-5'] } }, { env: {}, home: '/home/tester' });
   const api = createApi({ config, ...host, warmBearclaw: false });
   const res = await api({ method: 'GET', headers: {} }, new URL('http://x/api/settings'));
+  const offered = await api({ method: 'GET', headers: {} }, new URL('http://x/api/hosts/solo/harnesses'));
+  assert.deepEqual(offered.body.harnesses[0].models, res.body.models);
   assert.deepEqual(res.body.models, [
     { id: 'claude-sonnet-5', label: 'Sonnet' },
     { id: 'claude-opus-5-5', label: 'claude-opus-5-5' },
@@ -520,7 +522,7 @@ test('harnesses: per host, cached, Claude models from the config, proxied to pee
   const here = await get(`${urls.laptop}/api/hosts/laptop/harnesses`);
   assert.equal(here.status, 200);
   assert.deepEqual(here.body.harnesses.map((h) => [h.id, h.installed]), [['claude', true], ['codex', false]]);
-  assert.ok(here.body.harnesses[0].models.some((m) => m.id === '')); // DEFAULT_MODELS, not the CLI's
+  assert.deepEqual(here.body.harnesses[0].models, [{ id: 'x', label: 'X' }]);
   await get(`${urls.laptop}/api/hosts/laptop/harnesses`);
   assert.equal(lap.calls.filter((c) => c[0] === 'harnesses').length, 1);
   const there = await get(`${urls.laptop}/api/hosts/workstation/harnesses`);

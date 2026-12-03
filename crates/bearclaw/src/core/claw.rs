@@ -11,6 +11,8 @@ use crate::error::{Error, Result};
 
 /// Claw's tmux session.
 pub const SESSION: &str = "claw";
+pub(crate) const SHARED_SESSION: &str = "bc-chat-claw-operator";
+const SHARED_MARK: &str = "@bearclaw_operator_chat";
 
 /// `$BEARCLAW_CLAW_DIR`, else `${XDG_STATE_HOME:-~/.local/state}/bearclaw/claw`.
 pub fn dir() -> PathBuf {
@@ -105,10 +107,10 @@ tab works too. On any tab the **⟳ refresh** button (top right) or `r` reloads 
   - **Ctrl+D** or **Close** on the list closes the selected session after confirmation.
   - **`d`** — open a session up close (its screen, brief, and a box to send it a message).
   - **`n`** rename a session, **`?`** shows all keys.
-- **Claw** — **Ctrl+G** opens the agent and model picker. Choose Claude Code or Codex with ←/→,
-  move between agent and model with ↑/↓, press Enter, then confirm with **y**. This starts Claw
-  fresh in the same workspace. In the web Claw tab, use **Claw agent**. At a shell,
-  `bearclaw claw harness` shows the saved choice and `bearclaw claw harness codex` switches it.
+- **Claw** — the terminal dashboard opens the shared chat in the operator workspace. **Ctrl+G**
+  or `/model` changes the model between turns and keeps the conversation. A running native turn
+  or approval stays visible until finished; leave with **Ctrl+L** and reopen Claw to import it.
+  The web Claw tab uses **Claw agent** for its native terminal.
 - **PRs** — a kanban of the PRs that need the user. ←/→ lane, ↑/↓ card, Enter opens in the browser,
   `t` opens the linked Productive task, `R` starts a code review session on the PR in the
   background (the card then links it; `g` or a click on that link opens it), `m` opens a menu of these actions, `D` shows/hides drafts,
@@ -356,6 +358,85 @@ fn start(
 /// Whether a marked Claw session has already been started, for reattaching after a switch.
 pub(crate) fn is_running() -> bool {
     running(SESSION).is_ok_and(|s| s.is_some_and(|s| s.marked))
+}
+
+/// The bookmark is written after the shared editor successfully opens the journal.
+pub fn saved_chat(dir: &Path) -> Option<String> {
+    let key = std::fs::read_to_string(dir.join(".shared-chat")).ok()?;
+    (key.len() == 64
+        && key
+            .bytes()
+            .all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c))
+        && crate::core::chat_activity::chat_dir()
+            .join(format!("{key}.sqlite3"))
+            .is_file())
+    .then_some(key)
+}
+
+/// Attach the shared operator editor. Keep an existing native turn visible until
+/// it finishes, so migrating a conversation never interrupts work or an approval.
+pub(crate) fn dashboard_target() -> Result<String> {
+    let dir = dir();
+    let _guard = lock_workspace(&dir)?;
+    prepare(&dir)?;
+    if let Some(shared) = running(SHARED_SESSION)? {
+        if tmux(&["show-options", "-qv", "-t", &shared.id, SHARED_MARK])? != "1" {
+            return Err(occupied(SHARED_SESSION));
+        }
+        return Ok(SHARED_SESSION.into());
+    }
+    let mut source = None;
+    if saved_chat(&dir).is_none()
+        && let Some(native) = running(SESSION)?
+    {
+        if !native.marked && Path::new(&native.cwd).canonicalize()? != dir.canonicalize()? {
+            return Err(occupied(SESSION));
+        }
+        let pane = tmux(&[
+            "display-message",
+            "-p",
+            "-t",
+            &format!("{}:", native.id),
+            "#{pane_id}",
+        ])?;
+        let sessions = crate::core::discovery::discover_checked().map_err(Error::Other)?;
+        let Some(row) = sessions.into_iter().find(|r| {
+            is_claw(r, &dir)
+                && r.tmux_session.as_deref() == Some(SESSION)
+                && r.handle.as_deref() == Some(pane.as_str())
+        }) else {
+            return Ok(SESSION.into());
+        };
+        if matches!(row.status.as_str(), "busy" | "waiting") || row.session_id.is_none() {
+            return Ok(SESSION.into());
+        }
+        source = row.session_id;
+    }
+    let exe = std::env::current_exe()?;
+    let mut cmd = tools::tmux_cmd();
+    cmd.args(["new-session", "-d", "-s", SHARED_SESSION, "-c"])
+        .arg(&dir)
+        .arg(exe)
+        .args(["--local", "chat", "--claw"]);
+    if let Some(id) = source {
+        cmd.arg(id);
+    }
+    let output = cmd
+        .args([
+            ";",
+            "set-option",
+            "-t",
+            &format!("={SHARED_SESSION}:"),
+            SHARED_MARK,
+            "1",
+        ])
+        .output()?;
+    if !output.status.success() {
+        return Err(Error::Other(
+            String::from_utf8_lossy(&output.stderr).trim().into(),
+        ));
+    }
+    Ok(SHARED_SESSION.into())
 }
 
 /// Prepare Claw's workspace, then reuse its running session or start one.

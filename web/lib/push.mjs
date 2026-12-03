@@ -149,7 +149,7 @@ function headline(s) {
 function delegationParent(child, sessions) {
   const from = (child.delegated_from || '').trim();
   if (!from) return null;
-  return sessions.find((p) => p !== child && (p.tmux_session === from || headline(p) === from)) || null;
+  return sessions.find((p) => p !== child && (p.session_id === from || p.tmux_session === from || headline(p) === from)) || null;
 }
 
 /**

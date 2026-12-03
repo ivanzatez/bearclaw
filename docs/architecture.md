@@ -131,7 +131,7 @@ server. Path: `$BEARCLAW_CONFIG`, else `${XDG_CONFIG_HOME:-~/.config}/bearclaw/c
 | `web.editorSsh` | ssh destination other machines use for **this** host in those links (e.g. the alias in the laptop's `~/.ssh/config`); default `<user>@<the hostname the browser used>` |
 | `web.ui` | static UI directory to serve instead of the bundled one; unset → `web/ui/dist`. The old `"classic"` value (the removed vanilla UI) is ignored |
 | `web.quickReplies` | composer chips: strings or `{ label, text }` |
-| `web.models` | New session model picker: `[{ id, label }]` or bare ids (`""` = Claude's default, no `--model`); default Default, Fable 5.1, Opus 5.5, Sonnet 5, Haiku 4.5 |
+| `web.models` | Optional Claude picker override, expressed as `[{ id, label }]` or bare IDs. The default comes from the host Claude Code catalog, with a built-in fallback. |
 | `web.autoName` | `{ enabled, intervalMinutes }` (default off, 5 — opt in with `enabled: true`): the web server runs `bearclaw name --all --apply` on its host on that schedule (tmux names follow the titles, see [Session titles](#session-titles)); a web spawn with a first prompt also gets a targeted `bearclaw name <id> --apply` once it has replied |
 | `web.grouping` | `{ enabled, intervalMinutes }` (default off, 10): this host's web server runs `bearclaw group` over the whole bearclaw on that schedule and serves `/api/groups` (see [Smart grouping](#smart-grouping)) |
 | `web.uploads` | `{ dir, maxMB, retentionDays }` (default `~/.local/share/bearclaw/uploads`, 100, 14): files dropped / pasted / picked in the web UI are stored there on the session's host as `YYYY-MM-DD/<rand>-<name>`, and their absolute path goes into the prompt; day dirs older than `retentionDays` are removed (`0` keeps them) |

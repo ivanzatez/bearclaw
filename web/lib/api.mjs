@@ -1094,8 +1094,9 @@ export function createApi({
     } catch {
       rows = [{ id: 'claude', label: 'Claude Code', command: config.claude ?? 'claude', installed: true, models: [] }];
     }
-    // Claude's picker is the configured one (`web.models`), like before harnesses.
-    rows = rows.map((r) => (r.id === 'claude' ? { ...r, models: config.models ?? DEFAULT_MODELS } : r));
+    // Explicit web.models takes precedence over this host's CLI catalog.
+    rows = rows.map((r) => r.id === 'claude' && (config.customModels || !r.models?.length)
+      ? { ...r, models: config.models ?? DEFAULT_MODELS } : r);
     harnessCache = { at: Date.now(), rows };
     return { status: 200, body: { host: config.self, harnesses: rows } };
   }

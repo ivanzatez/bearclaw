@@ -1071,7 +1071,7 @@ fn run_tui(o: WatchOpts) -> Result<()> {
         // The list (and its cursor) walk the top level only: delegated sessions group under the one
         // that started them, reached through its detail. `rows` stays the full set for the detail,
         // the notifications and the Claw card; `visible` is what the Sessions tab shows.
-        let visible = crate::core::delegation::visible(&rows);
+        let visible = crate::core::delegation::dashboard_rows(&rows);
         if selected.is_none() && !visible.is_empty() {
             selected = Some(visible[0].row_key());
         }
@@ -1090,7 +1090,7 @@ fn run_tui(o: WatchOpts) -> Result<()> {
             && dash.claw_starting.is_none()
             && dash.claw_error.is_none()
         {
-            dash.claw_starting = Some(run_claw(claw::find_or_start));
+            dash.claw_starting = Some(run_claw(claw::dashboard_target));
         }
         if let Some(rx) = &dash.claw_starting
             && let Ok(result) = rx.try_recv()
@@ -1326,6 +1326,10 @@ fn run_tui(o: WatchOpts) -> Result<()> {
                 && k.kind != KeyEventKind::Release
                 && k.modifiers.contains(KeyModifiers::CONTROL)
                 && k.code == KeyCode::Char('g')
+                && dash
+                    .claw
+                    .as_ref()
+                    .is_none_or(|t| t.session != claw::SHARED_SESSION)
             {
                 if dash.claw_starting.is_none() {
                     dash.claw_switch = Some(ClawSwitch::Pick(SpawnForm::for_claw()));
@@ -1338,6 +1342,7 @@ fn run_tui(o: WatchOpts) -> Result<()> {
             && let Some(t) = dash.claw.as_mut()
         {
             let dead = !t.embed.alive();
+            let native = t.session == claw::SESSION;
             match term_input(t, &ev, dash.term_area, &dash.tab_hits) {
                 TermInput::Leave if dead => dash.claw = None,
                 TermInput::Leave => tabs.switch(Tab::Sessions),
@@ -1345,6 +1350,10 @@ fn run_tui(o: WatchOpts) -> Result<()> {
                 TermInput::Step(next) => tabs.switch(step(tabs.active, next)),
                 TermInput::Copy(text) => copy_selection(&text, &mut log),
                 TermInput::None => {}
+            }
+            if native && tabs.active != Tab::Claw {
+                // Recheck the native turn when returning, without touching its tmux pane.
+                dash.claw = None;
             }
             continue;
         }
@@ -2113,6 +2122,7 @@ pub(crate) fn start_session(
         &launcher,
         harness,
         None,
+        None,
     )
     .map_err(|e| e.to_string())
     .and_then(|(_, ts)| ts.ok_or_else(|| "tmux gave no session name".to_string()))
@@ -2210,8 +2220,11 @@ fn draw_app(
         };
         match dash.claw.as_mut() {
             Some(t) => {
-                let header = if t.embed.alive() {
-                    " ✦ Claw · ctrl+g agent/model · ctrl+l back to Sessions ".into()
+                let header = if t.embed.alive() && t.session == claw::SHARED_SESSION {
+                    " ✦ Claw · shared chat · ctrl+g model · ctrl+l back to Sessions ".into()
+                } else if t.embed.alive() {
+                    " ✦ Claw · native terminal · reopen Claw after this turn for shared chat "
+                        .into()
                 } else {
                     " ✦ Claw ended — ctrl+g agent/model · any other key restarts ".into()
                 };
@@ -2333,7 +2346,7 @@ fn draw_in(
     let tick = dash.tick;
     // The list shows the top level only (delegated sessions group under their parent); `sel` indexes
     // it. `rows` stays the full set for the header, the detail and the per-row delegation badge.
-    let visible = crate::core::delegation::visible(rows);
+    let visible = crate::core::delegation::dashboard_rows(rows);
     // The selected session's note: beside the list on a wide pane, below it on a narrow one
     // (in the events pane's place), and only when there is one.
     let note = visible

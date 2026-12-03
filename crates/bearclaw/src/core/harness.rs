@@ -181,13 +181,96 @@ fn opt(id: &str, label: &str) -> ModelOption {
 
 /// Claude's picker (the web's `web.models` overrides it there).
 pub fn claude_models() -> Vec<ModelOption> {
-    vec![
-        opt("", "Default"),
-        opt("claude-fable-5-1", "Fable 5.1"),
-        opt("claude-opus-5-5", "Opus 5.5"),
-        opt("claude-sonnet-5-5", "Sonnet 5.5"),
-        opt("claude-haiku-5-5", "Haiku 5.5"),
-    ]
+    let custom = std::env::var_os("CLAUDE_CONFIG_DIR").filter(|p| !p.is_empty());
+    let home = crate::core::tools::home_dir().unwrap_or_default();
+    let dir = custom
+        .as_ref()
+        .map(PathBuf::from)
+        .unwrap_or_else(|| home.join(".claude"));
+    let state = dir.join(".claude.json");
+    let state = if !state.exists() && (custom.is_none() || dir == home.join(".claude")) {
+        home.join(".claude.json")
+    } else {
+        state
+    };
+    claude_catalog(&dir, &state).unwrap_or_else(|| {
+        vec![
+            opt("", "Default"),
+            opt("claude-fable-5-2", "Fable 5.2"),
+            opt("claude-opus-5-5", "Opus 5.5"),
+            opt("claude-sonnet-5-5", "Sonnet 5.5"),
+            opt("claude-haiku-5-5", "Haiku 5.5"),
+        ]
+    })
+}
+
+fn claude_catalog(dir: &Path, state: &Path) -> Option<Vec<ModelOption>> {
+    let files = std::fs::read_dir(dir.join("cache/model-catalog")).ok()?;
+    let account: Value = std::fs::read(state)
+        .ok()
+        .and_then(|b| serde_json::from_slice(&b).ok())
+        .unwrap_or_default();
+    let org = account
+        .pointer("/oauthAccount/organizationUuid")
+        .and_then(Value::as_str);
+    let mut latest = None;
+    let mut owner = None;
+    for entry in files.flatten() {
+        let path = entry.path();
+        let Some(name) = path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .and_then(|s| s.strip_suffix("-cc.json"))
+        else {
+            continue;
+        };
+        let Some((prefix, _)) = name.rsplit_once('-') else {
+            continue;
+        };
+        if org.is_some_and(|id| id != prefix) {
+            continue;
+        }
+        if org.is_none() && owner.as_deref().is_some_and(|id| id != prefix) {
+            return None;
+        }
+        owner = Some(prefix.to_owned());
+        let Some(data) = std::fs::read(path)
+            .ok()
+            .and_then(|b| serde_json::from_slice::<Value>(&b).ok())
+        else {
+            continue;
+        };
+        let Some(models) = data
+            .pointer("/catalog/config/models")
+            .and_then(Value::as_array)
+        else {
+            continue;
+        };
+        let stamp = data["fetchedAt"].as_i64().unwrap_or_default();
+        if latest.as_ref().is_some_and(|(prev, _)| *prev >= stamp) {
+            continue;
+        }
+        let mut rows = vec![opt("", "Default")];
+        let mut seen = HashSet::new();
+        for model in models {
+            let Some(id) = model["id"].as_str().filter(|id| {
+                !id.is_empty()
+                    && id.len() <= 100
+                    && id
+                        .bytes()
+                        .all(|c| c.is_ascii_alphanumeric() || b"-_.[]/:".contains(&c))
+            }) else {
+                continue;
+            };
+            if seen.insert(id) {
+                rows.push(opt(id, model["name"].as_str().unwrap_or(id)));
+            }
+        }
+        if rows.len() > 1 {
+            latest = Some((stamp, rows));
+        }
+    }
+    latest.map(|(_, models)| models)
 }
 
 pub fn codex_home() -> PathBuf {
@@ -362,7 +445,7 @@ pub struct HarnessInfo {
 
 /// The installed harnesses and their model pickers, for the TUI's `c` / analysis / review pickers.
 /// Claude is always present and first, so a picker is never empty. Kept cheap — it runs on the UI
-/// thread: Claude's list is static, Codex's is read from its cache on disk, and pi shows only its
+/// thread: Claude and Codex read their local model catalogs, and pi shows only its
 /// default here (its live `--list-models` is a subprocess the off-thread web picker runs instead).
 pub fn offered() -> Vec<(Harness, Vec<ModelOption>)> {
     let models = |h: Harness| match h {
@@ -1168,6 +1251,31 @@ mod tests {
 
     fn argv(s: &str) -> Vec<String> {
         s.split_whitespace().map(str::to_string).collect()
+    }
+
+    #[test]
+    fn claude_picker_follows_the_organizations_latest_valid_catalog() {
+        let home = tempfile::tempdir().unwrap();
+        let cache = home.path().join("cache/model-catalog");
+        std::fs::create_dir_all(&cache).unwrap();
+        let state = home.path().join(".claude.json");
+        std::fs::write(&state, r#"{"oauthAccount":{"organizationUuid":"org-a"}}"#).unwrap();
+        for (org, variant, stamp, id) in [
+            ("org-a", "old", 12, "model-old"),
+            ("org-a", "new", 24, "model-new"),
+            ("org-b", "new", 35, "other-account"),
+        ] {
+            let data = serde_json::json!({"fetchedAt":stamp,"catalog":{"config":{"models":[{"id":id,"name":"New model"},{"id":id}]}}});
+            std::fs::write(
+                cache.join(format!("{org}-{variant}-cc.json")),
+                data.to_string(),
+            )
+            .unwrap();
+        }
+        assert_eq!(
+            claude_catalog(home.path(), &state).unwrap(),
+            vec![opt("", "Default"), opt("model-new", "New model")]
+        );
     }
 
     #[test]

@@ -113,6 +113,9 @@ enum Commands {
         /// Reopen an imported chat by its original session ID after the source exits.
         #[arg(long)]
         resume: Option<String>,
+        /// Use the operator workspace and its last shared conversation.
+        #[arg(long, hide = true, conflicts_with = "resume")]
+        claw: bool,
         /// Open the model picker on entry.
         #[arg(long)]
         model_picker: bool,
@@ -640,6 +643,9 @@ enum HarnessCmd {
     List {
         #[arg(long)]
         json: bool,
+        /// Only include the agents supported by shared chat.
+        #[arg(long)]
+        chat_only: bool,
         /// Skip the model lists (pi's needs a `pi --list-models` run)
         #[arg(long)]
         no_models: bool,
@@ -1310,9 +1316,21 @@ set one with: bearclaw config set hosts.{h}.ssh <alias>"
             target,
             resume,
             model_picker,
-        } => return bearclaw::cli::chat::run(target.as_deref(), resume.as_deref(), model_picker),
+            claw,
+        } => {
+            return bearclaw::cli::chat::run(
+                target.as_deref(),
+                resume.as_deref(),
+                model_picker,
+                claw,
+            );
+        }
         Commands::Harness { cmd } => match cmd {
-            HarnessCmd::List { json, no_models } => commands::harness_list(json, !no_models)?,
+            HarnessCmd::List {
+                json,
+                no_models,
+                chat_only,
+            } => commands::harness_list(json, !no_models, chat_only)?,
         },
         Commands::Stack { cmd } => match cmd {
             StackCmd::List { json } => stack_cmds::list(json)?,

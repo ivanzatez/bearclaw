@@ -1,6 +1,6 @@
 //! Run the local shared terminal chat with the same model catalog as the dashboard.
 use crate::core::{
-    context, discovery,
+    claw, context, discovery,
     harness::{self, Harness},
 };
 use crate::error::{Error, Result};
@@ -8,7 +8,7 @@ use serde_json::json;
 use std::path::PathBuf;
 use std::process::Command;
 
-pub fn run(target: Option<&str>, resume: Option<&str>, pick: bool) -> Result<i32> {
+pub fn run(target: Option<&str>, resume: Option<&str>, pick: bool, operator: bool) -> Result<i32> {
     if crate::core::hosts::dry_run() {
         println!("Would open shared chat");
         return Ok(0);
@@ -18,10 +18,20 @@ pub fn run(target: Option<&str>, resume: Option<&str>, pick: bool) -> Result<i32
             "Shared terminal chat requires macOS or Linux".into(),
         ));
     }
-    let source = if let Some(id) = resume {
+    let workspace = operator.then(claw::dir);
+    let bookmark = workspace.as_deref().and_then(claw::saved_chat);
+    let source = if let Some(id) = resume.or(bookmark.as_deref()) {
         json!({"id":id,"saved":true})
     } else if let Some(target) = target {
         let session = discovery::resolve(target).map_err(Error::Other)?;
+        if workspace
+            .as_deref()
+            .is_some_and(|dir| !claw::is_claw(&session, dir))
+        {
+            return Err(Error::Other(
+                "The selected conversation is outside the Claw workspace.".into(),
+            ));
+        }
         let id = session
             .session_id
             .ok_or_else(|| Error::Other("Session has no conversation yet".into()))?;
@@ -35,10 +45,13 @@ pub fn run(target: Option<&str>, resume: Option<&str>, pick: bool) -> Result<i32
             }
         };
         json!({"id":id, "cwd":session.cwd, "agent":session.harness, "path":path, "status":session.status})
+    } else if let Some(dir) = &workspace {
+        let pref = claw::Preference::load();
+        json!({"cwd":dir, "agent":pref.harness,"model":pref.model})
     } else {
         json!({"cwd":std::env::current_dir()?})
     };
-    let config = json!({"source":source, "pick":pick, "binary":std::env::current_exe()?,
+    let config = json!({"source":source, "operatorWorkspace":workspace, "pick":pick, "binary":std::env::current_exe()?,
         "harnesses":[harness::info(Harness::Claude,true), harness::info(Harness::Codex,true)]});
     let status = Command::new("python3")
         .args([

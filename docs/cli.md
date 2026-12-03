@@ -84,8 +84,7 @@ Launch commands: Claude's is `BEARCLAW_CMD` / config `claude`; the others' are c
    "models": [{ "id": "", "label": "Default (gpt-6.1-sol)" }, { "id": "gpt-6.1-sol", "label": "GPT-6.1-Sol" }] }]
 ```
 
-Models: Claude's built-in list; Codex's from its `models_cache.json` (listed ones, its order);
-pi's from `pi --list-models` (ids `provider/model`). `id: ""` is the harness's own default.
+The shared `/model` picker reloads the locally installed Claude and Codex catalogs on open. `bearclaw harness list --chat-only --json` returns the same provider lists. The Claude catalog follows the active organization in Claude Code; a built-in list is used until the CLI has cached its catalog. Codex uses its `models_cache.json` in display order; pi uses `pi --list-models`. The empty model ID selects the provider default.
 
 The one "agent + model" picker is everywhere a session starts: the dashboard's `c` (a small
 agent/model/directory form), PR review `R`, the Analysis form, the web New-session / PR / analysis
@@ -117,8 +116,7 @@ list (dashboard and web) hides it from the top level and puts a **⤷ N** badge 
 count of its delegated children, coloured by the most urgent one (waiting › busy › idle). Open the
 parent to see them listed and to open (focus), peek or close each; their waiting/finished
 notifications go through the parent (`parent ⤷ child finished`) rather than standing alone. If the
-parent is no longer running its orphaned children stay visible (grouped at the bottom) so the work
-is never lost. `list --json` still returns every delegated session, each with its `delegated_from`;
+parent is closed or hidden, its children remain accessible through the CLI. In a shared session or Claw, type `/agents` to see its live delegated sessions. `list --json` still returns every delegated session, each with its `delegated_from`;
 `bearclaw list --hide-delegated` omits the ones whose parent is still in the listing. The match is
 one place in the code, `core::delegation`, mirrored in `web/ui/src/lib/sessions.ts` and
 `web/lib/push.mjs`.
@@ -341,7 +339,7 @@ button at the right end of the tab bar, on any tab — reloads now):
 
 | tab | keys |
 | --- | --- |
-| Claw | the operator session in tmux, with a character card and usage gauges. Ask it what sessions are doing or have it manage your todo and sticky notes. Ctrl+G opens its agent and model picker. Ctrl+L (or a tap on its header) goes back to Sessions. The dashboard keeps Claw out of its Sessions tab. |
+| Claw | the shared operator chat, with a character card and usage gauges. Ask it what sessions are doing or have it manage your todo and sticky notes. Ctrl+G opens its agent and model picker. Ctrl+L (or a tap on its header) goes back to Sessions. The dashboard keeps Claw out of its Sessions tab. |
 | PRs | a kanban of the PRs that need you — **from [tb-pr](https://github.com/productiveio/cli-toolbox) when it is installed** (`tb-pr list --json`, so its rules exactly: direct review requests only, an approval takes a PR off your list until someone asks again; `prs.tbPr` names the binary), else from `bearclaw prs`. Lanes **Draft · In review · Ready to merge · Waiting on me · Mentions** (empty ones shown); cards show checks, ✎ when a reviewer asks for changes, title, `repo#N`, `[P-<task>]`, size, age and comments, the border coloured by how long it has waited (green fresh, yellow warming/stale, red rotting or worse; the selected card's border is thick) · ←/→ `h`/`l` lane · ↑/↓ `j`/`k` card · Enter/`o` open · `t` open the Productive task (`productive.appUrl` + `productive.orgSlug`, else the org id) · `c` copy the URL · `R` code review in a new session, in the background: a Claude session named `review-<repo>-<N>` (its tmux session too, `-2`… when that name is taken), started without asking in the directory `c` on Sessions offers (the first spawn dir) while you stay on the board; its first prompt names the PR (`owner/repo#N "title": <url>.`) and then `prs.reviewPrompt`. The card's bottom edge shows it — starting, `⧉ review · <status>` once it is in the session list (matched by that name), or why it failed — and a running one is not started twice · `g` (or a click on that edge) opens the review session on Sessions · a click on a card selects it · `m` a menu of these actions on the selected card (↑/↓ and Enter, or the item's key; Esc or a click closes) · `D` show/hide drafts asking for your review (hidden by default, counted in the lane title) · `A` show/hide "Waiting on author" (hidden by default) · on a narrow pane the lanes page, `‹`/`›` marking more. While the tab is on screen the board refreshes on its own each minute, and opening a PR (Enter/`o`) starts a short burst of real `tb-pr refresh`es, so a PR merged or closed out in the browser drops off within a minute without pressing `r` |
 | Memory | the brain's notes, newest first · `/` filter (every word must match) · Enter/`e` edit · `n` new note (asks for a title) · `x` delete (asks `y`) · Esc clears the filter, then leaves |
 | Settings | one page: config file, web server (and whether it answers), brain folder and hook, Productive org and token, spawn dirs, repos, PR scope · `e` edits the config, re-read on return |
@@ -376,9 +374,7 @@ or starts it in its workspace. With `--json` it prints `{ "session", "dir" }`.
   Use `bearclaw claw harness claude` to switch back. Omit the model to use the harness default,
   or pass `-y` to confirm from a script. Restart starts a fresh conversation in the same
   workspace and only replaces a tmux session marked as Claw.
-- In the terminal dashboard, open **Claw**, press **Ctrl+G**, use **←/→** to choose an agent,
-  and **↑/↓** to move to the model. Press **Enter**, then **y** to restart. In the web dashboard,
-  use **Claw agent** and **Restart Claw**.
+- Open **Claw** in the terminal dashboard for the same shared editor as Sessions. Use **Ctrl+G** or `/model` between turns to continue the same conversation with Claude or Codex. The first attachment imports an existing idle native Claw conversation. If a native turn is working or waiting for approval, finish it and re-enter the tab. Later visits reopen the last shared Claw conversation. The web dashboard continues to use **Claw agent** and **Restart Claw** for its native terminal.
 - `bearclaw config set claw.harness codex` sets the harness for the next start. Set `claw.model`
   to a model ID or `null`. The current tmux session keeps running until it ends or you restart Claw.
 

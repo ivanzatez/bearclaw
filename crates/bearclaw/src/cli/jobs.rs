@@ -378,6 +378,7 @@ fn start(j: &Job, trigger: &str, slot: Option<i64>) -> Result<Run> {
         &launcher,
         j.harness,
         Some(&tag),
+        None,
     ) {
         Ok(_) => Ok(jobs::load_state(&j.name)
             .runs

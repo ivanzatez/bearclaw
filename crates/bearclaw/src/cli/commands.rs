@@ -104,9 +104,10 @@ pub(crate) fn with_model(launcher: &str, model: Option<&str>) -> String {
 }
 
 /// `bearclaw harness list`: what this host can spawn, and the models each one offers.
-pub fn harness_list(json: bool, with_models: bool) -> Result<()> {
+pub fn harness_list(json: bool, with_models: bool, chat_only: bool) -> Result<()> {
     let rows: Vec<harness::HarnessInfo> = Harness::ALL
         .iter()
+        .filter(|&&h| !chat_only || h != Harness::Pi)
         .map(|h| harness::info(*h, with_models))
         .collect();
     if json {
@@ -635,7 +636,7 @@ pub fn spawn(
     // `bearclaw spawn`) belongs to that session: mark it delegated from its parent so it groups
     // under that row instead of cluttering the Sessions list. A spawn from a plain terminal has
     // no parent session and stays a top-level row. `--name` still sets the display name.
-    let parent = crate::cli::delegate::delegating_session();
+    let parent = crate::cli::delegate::delegating_parent();
     let tag = crate::core::jobs::Tag::from_env();
     let (desc, tmux) = backend::spawn_tagged(
         backend_kind,
@@ -647,10 +648,8 @@ pub fn spawn(
         &launcher,
         opts.harness,
         tag.as_ref(),
+        parent.as_deref(),
     )?;
-    if let (Some(p), Some(ts)) = (&parent, &tmux) {
-        crate::cli::delegate::mark_delegated_from(ts, &crate::cli::delegate::delegator_label(p));
-    }
     // `--keep` opts the session out of auto-close when it finishes (for work the user keeps).
     if keep && let Some(ts) = &tmux {
         crate::core::delegation::mark_keep(ts);

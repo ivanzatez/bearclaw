@@ -27,7 +27,7 @@ export function offeredHarnesses(rows: HarnessInfo[] | null | undefined, claudeM
   const list = (rows ?? []).filter((h) => h && typeof h.id === 'string' && h.installed)
   const out = list.map((h) => ({
     ...h,
-    models: h.id === 'claude' ? claudeModels : h.models?.length ? normalizeModels(h.models) : [{ id: '', label: 'Default' }],
+    models: h.models?.length ? normalizeModels(h.models) : h.id === 'claude' ? claudeModels : [{ id: '', label: 'Default' }],
   }))
   if (!out.some((h) => h.id === 'claude')) out.unshift(...claudeOnly(claudeModels))
   return out.sort((a, b) => Number(b.id === 'claude') - Number(a.id === 'claude'))
