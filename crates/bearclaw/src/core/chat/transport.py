@@ -171,7 +171,10 @@ class TurnStream:
                 if delta.get("type") == "text_delta":
                     yield "delta", delta.get("text", "")
             else:
-                yield from output_events("claude", row)
+                for event, value in output_events("claude", row):
+                    if event == "tool" and kind == "assistant":
+                        yield "phase", tool_title(value)
+                    yield event, value
                 if kind == "result":
                     self.finish_input()
             return

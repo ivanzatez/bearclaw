@@ -12,8 +12,10 @@ chat_dir = Path(__file__).resolve().parents[1] / "src/core/chat"
 module = {"__name__": "shared_chat"}
 for name in [
     "import_history.py",
+    "continuity.py",
     "chat.py",
     "conversations.py",
+    "highlight.py",
     "markdown.py",
     "presentation.py",
     "transport.py",
@@ -243,6 +245,110 @@ class SharedChatTest(unittest.TestCase):
         self.assertTrue(any("|---|---|" in s for _, _, s in lines))
         self.assertTrue(any('"a": [' in s for _, _, s in lines))
         self.assertGreater(len(list(render("claude", '{"a":[1,2]}', 42))), 5)
+
+    def test_inline_colors_wrap_inside_table_cells_and_tool_calls(self):
+        value = (
+            "| Command | Status |\n|--|--|\n| `cargo test --locked src/lib.rs` | PASS |"
+        )
+        rows = list(module["formatted_lines"]("codex", value, 26))
+        colors = {
+            tone for _, _, line in rows for _, _, tone in getattr(line, "spans", ())
+        }
+        self.assertTrue({"flag", "path", "command", "plus"} <= colors)
+        headers = [s for tone, bold, s in rows if tone == "header" and bold]
+        self.assertEqual(len(headers), 1)
+        self.assertTrue(all(module["display_width"](r[2]) <= 26 for r in rows))
+        preview = list(
+            module["approval_preview"](
+                "Edit", {"file_path": "a.py", "old_string": "a", "new_string": "b"}
+            )
+        )
+        self.assertIn(("minus", "-a"), preview)
+        self.assertIn(("plus", "+b"), preview)
+
+    def test_handoff_after_switch_and_interrupted_turn_lineage(self):
+        chat = Chat({**self.config, "source": {"cwd": str(self.root)}})
+        chat.append("user", "Use the orchard parser.")
+        chat.append("assistant", "1. Read the input.\n2. Normalize quince names.")
+        chat.append(
+            "tool",
+            json.dumps(
+                {
+                    "type": "commandExecution",
+                    "command": "cargo test",
+                    "exitCode": 0,
+                    "aggregatedOutput": "4 passed",
+                }
+            ),
+        )
+        chat.append("tool", "padding " * 16000)
+        chat.choose("claude", "opus")
+        self.assertIn("Normalize quince", chat.prompt("nastavi"))
+        chat.close()
+        chat = Chat({**self.config, "source": {"cwd": str(self.root)}})
+        self.addCleanup(chat.close)
+        chat.choose("codex", "")
+        prompt = chat.prompt("go on")
+        self.assertIn("Normalize quince", prompt)
+        self.assertIn("4 passed", prompt)
+        with chat.db:
+            for role, value in [
+                ("user", "apply change"),
+                ("tool", "first recorded test"),
+                ("user", "unrelated work"),
+                ("recovery", "resume"),
+                ("tool", "second test"),
+            ]:
+                chat.db.execute(
+                    "INSERT INTO messages(role,text) VALUES(?,?)", (role, value)
+                )
+            chat.db.execute(
+                "INSERT INTO turns VALUES(5,'apply change','resumed',6,'Reading',NULL)"
+            )
+            chat.db.execute(
+                "INSERT INTO turns VALUES(8,'apply change','interrupted',9,'Testing',5)"
+            )
+        recovery = chat.recovery(8)
+        self.assertIn("first recorded test", recovery)
+        self.assertIn("second test", recovery)
+        self.assertNotIn("unrelated work", recovery)
+
+    def test_review_reads_sources_and_tests_from_the_pr_commit(self):
+        import subprocess
+
+        repo = self.root / "repo"
+        repo.mkdir()
+
+        def git(*args):
+            return subprocess.check_output(
+                ["git", "-C", str(repo), *args], text=True
+            ).strip()
+
+        git("init", "-q")
+        (repo / "parser.py").write_text("committed source")
+        (repo / "test_parser.py").write_text("related test at head")
+        git("add", ".")
+        git(
+            "-c",
+            "user.name=Fixture",
+            "-c",
+            "user.email=fixture@example.invalid",
+            "-c",
+            "commit.gpgsign=false",
+            "commit",
+            "-qm",
+            "fixture",
+        )
+        oid = git("rev-parse", "HEAD")
+        (repo / "parser.py").write_text("uncommitted source")
+        result = module["review_context"](
+            {"ref": "demo/repo#1", "checkout": str(repo)},
+            {"headRefOid": oid},
+            "+++ b/parser.py\n@@ -1 +1 @@\n",
+        )
+        self.assertIn("committed source", result)
+        self.assertNotIn("uncommitted source", result)
+        self.assertIn("related test at head", result)
 
     def test_multiline_draft_preserves_cursor_and_requires_enter_to_send(self):
         from unittest.mock import Mock

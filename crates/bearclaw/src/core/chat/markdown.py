@@ -43,8 +43,14 @@ def table_cells(line):
 
 
 def cell_text(text):
-    text = re.sub(r"`([^`]+)`|\*\*(.+?)\*\*", lambda m: m[1] or m[2], text)
-    return re.sub(r"<br\s*/?>", "\n", text, flags=re.I)
+    return inline_text(re.sub(r"<br\s*/?>", "\n", text, flags=re.I))
+
+
+def styled_lines(cell):
+    start = 0
+    for line in cell.split("\n"):
+        yield cell[start : start + len(line)]
+        start += len(line) + 1
 
 
 def table_lines(headers, separators, rows, width):
@@ -76,13 +82,16 @@ def table_lines(headers, separators, rows, width):
             if index:
                 yield "muted", False, "  ──────"
             for label, cell in zip(headers, row):
-                for part in wrap_cells(
-                    label
-                    + ("  " if cell and rows else "")
-                    + (cell.replace("\n", " ") if rows else ""),
-                    width - 2,
-                ):
-                    yield "table", False, "  " + part
+                record = styled_join(
+                    [
+                        painted(label, "header"),
+                        "  " if cell and rows else "",
+                        cell if rows else "",
+                    ]
+                )
+                for line in styled_lines(record):
+                    for part in wrap_cells(line, width - 2):
+                        yield "table", False, styled_join(["  ", part])
         return
     widths = [min(n, 8) for n in natural]
     left = room - sum(widths)
@@ -97,7 +106,7 @@ def table_lines(headers, separators, rows, width):
             left -= extra
     for index, row in enumerate(records):
         cells = [
-            [part for line in value.split("\n") for part in wrap_cells(line, size)]
+            [part for line in styled_lines(value) for part in wrap_cells(line, size)]
             for value, size in zip(row, widths)
         ]
         for subrow in range(max(map(len, cells))):
@@ -112,8 +121,14 @@ def table_lines(headers, separators, rows, width):
                     if rule.endswith(":")
                     else 0
                 )
-                fields.append(" " * lead + text + " " * (pad - lead))
-            yield "table", index == 0, "  " + " │ ".join(fields)
+                if fields:
+                    fields.append(painted(" │ ", "muted"))
+                fields.extend([" " * lead, text, " " * (pad - lead)])
+            yield (
+                "header" if index == 0 else "table",
+                index == 0,
+                styled_join(["  ", *fields]),
+            )
         if index == 0:
             yield "muted", False, "  " + "─┼─".join("─" * size for size in widths)
 
@@ -197,9 +212,14 @@ def formatted_lines(role, value, width):
                     + " "
                 )
                 indent = " " * len(prefix)
+        if not bold:
+            if not fence and not is_tool:
+                line = inline_text(line)
+            elif tone not in ("plus", "minus"):
+                line = highlighted(line)
         for part in wrap_cells(
             line, max(2, width - len(prefix)), not (fence or is_tool)
         ):
-            yield tone, bold, prefix + part
+            yield tone, bold, styled_join([prefix, part])
             if indent:
                 prefix = indent

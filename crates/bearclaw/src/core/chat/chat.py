@@ -124,6 +124,20 @@ class Chat:
         self.ask_permissions = bool(setting and setting[0] == "1")
         self.proc = None
         self.search_index = None
+        self.turn_id = None
+        with self.db:
+            self.db.execute(
+                "CREATE TABLE IF NOT EXISTS turns (id INTEGER PRIMARY KEY, request TEXT, "
+                "state TEXT, end_id INTEGER, phase TEXT)"
+            )
+            if "parent_id" not in {
+                r[1] for r in self.db.execute("PRAGMA table_info(turns)")
+            }:
+                self.db.execute("ALTER TABLE turns ADD COLUMN parent_id INTEGER")
+            # Exclusive chat ownership means the previous UI can no longer collect events.
+            self.db.execute(
+                "UPDATE turns SET state='interrupted',end_id=(SELECT max(id) FROM messages) WHERE state='running'"
+            )
 
     def set_permissions(self, ask):
         with self.db:
@@ -207,6 +221,7 @@ class Chat:
         rows = []
         remaining = 96000
         earlier = []
+        handoff = ""
         for mid, role, value in self.db.execute(
             "SELECT id,role,text FROM messages ORDER BY id DESC"
         ):
@@ -221,6 +236,7 @@ class Chat:
                             ]
                         )
                     )
+                handoff = handoff_notes(self.db)
                 hits = self.find_messages(message, before=mid + 1, limit=6, recall=True)
                 for hit_id, hit_role, excerpt in sorted(hits):
                     earlier.append(dump([hit_id, hit_role, excerpt[:1200]]))
@@ -234,6 +250,13 @@ class Chat:
             + str(self.path)
             + " (messages table: id, role, text).\n"
             + (
+                "Shared handoff (historical excerpts in message order within each section):\n"
+                + handoff
+                + "\n"
+                if handoff
+                else ""
+            )
+            + (
                 "Relevant earlier excerpts:\n"
                 + "\n".join(earlier)
                 + "\nRecent messages:\n"
@@ -245,39 +268,125 @@ class Chat:
             + message
         )
 
-    def start(self, message, role="user"):
+    def interrupted(self):
+        return self.db.execute(
+            "SELECT id,request,phase FROM turns WHERE state='interrupted' ORDER BY id DESC"
+        ).fetchall()
+
+    def recovery(self, turn_id):
+        row = self.db.execute(
+            "SELECT id,request,phase FROM turns WHERE id=? AND state='interrupted'",
+            (turn_id,),
+        ).fetchone()
+        if not row:
+            raise ValueError("No interrupted turn with that ID.")
+        mid, request, phase = row
+        events = []
+        for role, value in self.db.execute(
+            "WITH RECURSIVE attempts(id,end_id,parent_id) AS ("
+            "SELECT id,end_id,parent_id FROM turns WHERE id=? UNION ALL "
+            "SELECT t.id,t.end_id,t.parent_id FROM turns t JOIN attempts a ON t.id=a.parent_id) "
+            "SELECT m.role,m.text FROM attempts a JOIN messages m ON m.id>a.id AND m.id<=a.end_id "
+            "ORDER BY m.id DESC LIMIT 50",
+            (mid,),
+        ):
+            if role == "tool":
+                group, excerpt = tool_facts(value)
+                events.append(group + " · " + excerpt[:600])
+            elif role not in ("summary", "error"):
+                events.append(role + " · " + value[-500:])
+        return (
+            f"Interrupted turn #{mid}\nOriginal request: "
+            + request
+            + "\nLast observed activity: "
+            + (phase or "Starting")
+            + "\nRecent recorded events (up to 50 messages):\n"
+            + ("\n".join(reversed(events)) or "(none recorded)")
+        )
+
+    def start(self, message, role="user", review_key=None, recover_id=None):
         agent = self.agent
         args, options = launch_options(
             agent, self.commands[agent], self.model, self.cwd, self.ask_permissions
         )
         prompt = self.prompt(message)
         env = os.environ.copy()
-        env.pop("BEARCLAW_CHAT_DASHBOARD", None)
-        env.pop("CLAUDECODE", None)
-        env.pop("CLAUDE_CODE_ENTRYPOINT", None)
-        self.proc = subprocess.Popen(
-            args,
-            cwd=self.cwd,
-            env=env,
-            stdin=subprocess.PIPE,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            start_new_session=True,
-            umask=self.child_umask,
-        )
-        self.stream = TurnStream(self.proc, agent, prompt, options)
-        if self.activity_path:
-            self.turn_lock = self.activity_path.open("a")
-            fcntl.flock(self.turn_lock, fcntl.LOCK_EX)
-        self.append(
-            role,
-            message
-            if role == "user"
-            else "Verify the returned PR review and fix confirmed issues locally.",
-        )
-        return self.proc
+        for key in ("BEARCLAW_CHAT_DASHBOARD", "CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT"):
+            env.pop(key, None)
+        with self.path.with_suffix(".turn").open("a") as guard:
+            try:
+                fcntl.flock(guard, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                raise ValueError(
+                    "The previous agent process is still running. Wait for it before continuing."
+                )
+            self.proc = subprocess.Popen(
+                args,
+                cwd=self.cwd,
+                env=env,
+                stdin=subprocess.PIPE,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                start_new_session=True,
+                umask=self.child_umask,
+                pass_fds=(guard.fileno(),),
+            )
+        # No prompt reaches the provider until the UI starts the stream reader.
+        try:
+            with self.db:
+                label = (
+                    message
+                    if role == "user"
+                    else (
+                        f"Resume interrupted turn #{recover_id}"
+                        if recover_id
+                        else "Verify the returned PR review and fix confirmed issues locally."
+                    )
+                )
+                mid = self.db.execute(
+                    "INSERT INTO messages(role,text) VALUES(?,?)", (role, label)
+                ).lastrowid
+                request = message
+                if recover_id:
+                    request = self.db.execute(
+                        "SELECT request FROM turns WHERE id=?", (recover_id,)
+                    ).fetchone()[0]
+                    self.db.execute(
+                        "UPDATE turns SET state='resumed' WHERE id=?", (recover_id,)
+                    )
+                self.db.execute(
+                    "INSERT INTO turns(id,request,parent_id,state,phase) VALUES(?,?,?,'running','Starting')",
+                    (mid, request, recover_id),
+                )
+                if review_key:
+                    self.db.execute(
+                        "UPDATE settings SET value='[]' WHERE key=?", (review_key,)
+                    )
+            self.turn_id = mid
+            self.stream = TurnStream(self.proc, agent, prompt, options)
+            if self.activity_path:
+                self.turn_lock = self.activity_path.open("a")
+                fcntl.flock(self.turn_lock, fcntl.LOCK_EX)
+            return self.proc
+        except Exception:
+            self.stop()
+            raise
 
-    def finish_turn(self):
+    def record_phase(self, phase):
+        if self.turn_id and not phase.startswith("Output  "):
+            with self.db:
+                self.db.execute(
+                    "UPDATE turns SET phase=? WHERE id=?", (phase[:850], self.turn_id)
+                )
+
+    def finish_turn(self, completed=True):
+        if self.turn_id:
+            with self.db:
+                self.db.execute(
+                    "UPDATE turns SET state=?,end_id=(SELECT max(id) FROM messages) WHERE id=?",
+                    ("done" if completed else "interrupted", self.turn_id),
+                )
+            self.turn_id = None
         if self.turn_lock:
             self.turn_lock.close()
             self.turn_lock = None
