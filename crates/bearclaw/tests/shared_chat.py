@@ -365,6 +365,25 @@ class SharedChatTest(unittest.TestCase):
         self.assertNotIn("uncommitted source", result)
         self.assertIn("related test at head", result)
 
+    def test_exit_leaves_dashboard_session_without_starting_a_turn(self):
+        chat = Chat({**self.config, "source": {"cwd": str(self.root)}})
+        self.addCleanup(chat.close)
+        ui = module["Terminal"].__new__(module["Terminal"])
+        ui.chat = chat
+        owner = "new-1-ab"
+        with patch.dict(os.environ, BEARCLAW_CHAT_DASHBOARD=owner):
+            chat.dashboard_pane = "%1"
+            for cmd in ("/exit", "/quit"):
+                ui.edit = cmd
+                ui.submit()
+                path = chat.path.parent / "navigation" / owner
+                self.assertEqual(json.loads(path.read_text()), "sessions")
+                path.unlink()
+            chat.dashboard_pane = None
+            ui.edit = "/exit"
+            with self.assertRaises(EOFError):
+                ui.submit()
+
     def test_multiline_draft_preserves_cursor_and_requires_enter_to_send(self):
         from unittest.mock import Mock
 

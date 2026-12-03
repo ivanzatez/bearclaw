@@ -1023,17 +1023,24 @@ fn run_tui(o: WatchOpts) -> Result<()> {
         dash.naming = naming.progress();
         if tabs.active == Tab::Sessions && last_chat_check.elapsed() >= Duration::from_millis(200) {
             last_chat_check = Instant::now();
-            if let Some(choice) = dash.term.as_ref().and_then(|t| chat_selection(&t.session)) {
-                let owner = choice.id.as_deref().unwrap_or(&choice.journal);
-                match start_chat_terminal(owner, Some(&choice.journal), false) {
-                    Ok(target) => {
-                        open_tmux(&target, choice.id, &mut dash, &mut log);
-                    }
-                    Err(error) => {
-                        dash.term = None;
-                        log.insert(0, Ev::now("✕", error));
+            match dash.term.as_ref().and_then(|t| chat_navigation(&t.session)) {
+                Some(ChatNavigation::Sessions) => {
+                    dash.term = None;
+                    last_poll = None;
+                }
+                Some(ChatNavigation::Conversation { journal, id }) => {
+                    let owner = id.as_deref().unwrap_or(&journal);
+                    match start_chat_terminal(owner, Some(&journal), false) {
+                        Ok(target) => {
+                            open_tmux(&target, id, &mut dash, &mut log);
+                        }
+                        Err(error) => {
+                            dash.term = None;
+                            log.insert(0, Ev::now("✕", error));
+                        }
                     }
                 }
+                None => {}
             }
         }
 
@@ -1961,12 +1968,17 @@ fn start_chat_terminal(
 }
 
 #[derive(Deserialize)]
-struct ChatSelection {
-    journal: String,
-    id: Option<String>,
+#[serde(rename_all = "snake_case")]
+enum ChatNavigation {
+    Sessions,
+    #[serde(untagged)]
+    Conversation {
+        journal: String,
+        id: Option<String>,
+    },
 }
 
-fn chat_selection(session: &str) -> Option<ChatSelection> {
+fn chat_navigation(session: &str) -> Option<ChatNavigation> {
     let owner = session.strip_prefix("bc-chat-")?;
     let valid_id = |id: &str| {
         !id.is_empty()
@@ -1981,11 +1993,18 @@ fn chat_selection(session: &str) -> Option<ChatSelection> {
         .join(owner);
     let bytes = std::fs::read(&path).ok()?;
     std::fs::remove_file(path).ok()?;
-    let selected: ChatSelection = serde_json::from_slice(&bytes).ok()?;
-    (selected.journal.len() == 64
-        && selected.journal.bytes().all(|c| c.is_ascii_hexdigit())
-        && selected.id.as_deref().is_none_or(valid_id))
-    .then_some(selected)
+    let choice = serde_json::from_slice(&bytes).ok()?;
+    match &choice {
+        ChatNavigation::Sessions => Some(choice),
+        ChatNavigation::Conversation { journal, id }
+            if journal.len() == 64
+                && journal.bytes().all(|c| c.is_ascii_hexdigit())
+                && id.as_deref().is_none_or(valid_id) =>
+        {
+            Some(choice)
+        }
+        _ => None,
+    }
 }
 
 fn open_session(r: &Session, dash: &mut Dash, log: &mut Vec<Ev>, native: bool) {

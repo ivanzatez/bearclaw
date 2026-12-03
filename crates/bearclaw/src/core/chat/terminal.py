@@ -255,11 +255,7 @@ class Terminal:
             # already busy in another pane. Keep both terminals' identities intact.
             if not source.get("saved"):
                 Chat(config).close()
-            folder = current.path.parent / "navigation"
-            folder.mkdir(mode=0o700, exist_ok=True)
-            with tempfile.NamedTemporaryFile(mode="w", dir=folder, delete=False) as f:
-                json.dump({"journal": key, "id": source.get("id")}, f)
-            os.replace(f.name, folder / owner)
+            self.navigate(owner, {"journal": key, "id": source.get("id")})
             return
         # Acquire the destination before releasing the current conversation.
         other = Chat(config)
@@ -275,6 +271,19 @@ class Terminal:
         current.close()
         self.scroll = 0
         self.history_key = None
+
+    def navigate(self, owner, destination):
+        folder = self.chat.path.parent / "navigation"
+        folder.mkdir(mode=0o700, exist_ok=True)
+        with tempfile.NamedTemporaryFile(mode="w", dir=folder, delete=False) as f:
+            json.dump(destination, f)
+        os.replace(f.name, folder / owner)
+
+    def leave(self):
+        if self.chat.dashboard_pane:
+            self.navigate(os.environ["BEARCLAW_CHAT_DASHBOARD"], "sessions")
+        else:
+            raise EOFError
 
     def matches(self):
         if self.picker_kind == "messages":
@@ -727,8 +736,8 @@ class Terminal:
             )
         elif message == "/model":
             self.open_picker()
-        elif message == "/quit":
-            raise EOFError
+        elif message in ("/exit", "/quit"):
+            self.leave()
         else:
             self.begin_turn(message, "user")
 
@@ -927,7 +936,7 @@ class Terminal:
         elif k == "\x07":
             self.open_picker()
         elif k == "\x04" and not self.edit:
-            raise EOFError
+            self.leave()
         elif k == "\n" and not self.pasting:
             self.insert_text("\n")
         elif k in ("\r", curses.KEY_ENTER) and not self.pasting:
