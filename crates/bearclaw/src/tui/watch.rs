@@ -1215,6 +1215,30 @@ fn run_tui(o: WatchOpts) -> Result<()> {
         if tabs.active == Tab::Sessions
             && let Some(t) = dash.term.as_mut()
         {
+            if !t.session.starts_with("bc-chat-")
+                && matches!(&ev, Event::Key(k) if k.kind == KeyEventKind::Press
+                    && k.code == KeyCode::Char('g') && k.modifiers.contains(KeyModifiers::CONTROL))
+                && let Some(sid) = t.id.clone()
+                && let Some(row) = rows.iter().find(|r| {
+                    r.session_id.as_deref() == Some(&sid)
+                        && r.tmux_session.as_deref() == Some(&t.session)
+                })
+                && matches!(
+                    row.harness,
+                    crate::core::harness::Harness::Claude | crate::core::harness::Harness::Codex
+                )
+            {
+                match shared_chat_target(&sid, &t.session, row.handle.as_deref()) {
+                    Ok(target) => {
+                        open_tmux(&target, Some(sid), &mut dash, &mut log);
+                    }
+                    Err(e) => {
+                        dash.term = None;
+                        log.insert(0, Ev::now("✕", e));
+                    }
+                }
+                continue;
+            }
             match term_input(t, &ev, dash.term_area, &dash.tab_hits) {
                 TermInput::Leave => dash.term = None,
                 TermInput::Switch(to) => tabs.switch(to),
@@ -1779,6 +1803,49 @@ fn selected_row(rows: &[Session], selected: Option<&str>) -> usize {
         .unwrap_or(0)
 }
 
+fn shared_chat_target(
+    sid: &str,
+    session: &str,
+    pane: Option<&str>,
+) -> std::result::Result<String, String> {
+    use crate::core::tools::tmux_cmd;
+    if sid.is_empty() || !sid.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') {
+        return Err("Invalid shared chat session ID".into());
+    }
+    let current = tmux_cmd()
+        .args([
+            "display-message",
+            "-p",
+            "-t",
+            &format!("={session}:"),
+            "#{pane_id}",
+        ])
+        .output()
+        .map_err(|e| e.to_string())?;
+    if !current.status.success() || pane != Some(String::from_utf8_lossy(&current.stdout).trim()) {
+        return Err("The active pane changed. Open the source session again.".into());
+    }
+    let name = format!("bc-chat-{sid}");
+    let target = format!("={name}");
+    if !tmux_cmd()
+        .args(["has-session", "-t", &target])
+        .output()
+        .is_ok_and(|o| o.status.success())
+    {
+        let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+        let out = tmux_cmd()
+            .args(["new-session", "-d", "-s", &name])
+            .arg(exe)
+            .args(["--local", "chat", sid, "--model-picker"])
+            .output()
+            .map_err(|e| e.to_string())?;
+        if !out.status.success() {
+            return Err(String::from_utf8_lossy(&out.stderr).into_owned());
+        }
+    }
+    Ok(name)
+}
+
 fn open_session(r: &Session, dash: &mut Dash, log: &mut Vec<Ev>) {
     if r.backend == crate::core::discovery::Backend::Tmux
         && !is_fixture()
@@ -1786,6 +1853,17 @@ fn open_session(r: &Session, dash: &mut Dash, log: &mut Vec<Ev>) {
     {
         // The user opened it: never auto-close a session they have stepped into.
         crate::core::delegation::mark_touched(&ts);
+        if let Some(id) = &r.session_id {
+            let chat = format!("bc-chat-{id}");
+            if crate::core::tools::tmux_cmd()
+                .args(["has-session", "-t", &format!("={chat}")])
+                .output()
+                .is_ok_and(|o| o.status.success())
+                && open_tmux(&chat, Some(id.clone()), dash, log)
+            {
+                return;
+            }
+        }
         if open_tmux(&ts, r.session_id.clone(), dash, log) {
             return;
         }
@@ -2040,10 +2118,18 @@ fn draw_app(
                 .map(|line| format!(" · {line}"))
                 .unwrap_or_default();
         let header = if t.embed.alive() {
-            format!(
-                " ⧉ {}{doing} · ctrl+l (or tap here) back to the list ",
-                t.session
-            )
+            let switch = if t.session.starts_with("bc-chat-")
+                || rows.iter().any(|r| {
+                    t.id.is_some()
+                        && t.id == r.session_id
+                        && r.tmux_session.as_ref() == Some(&t.session)
+                        && r.harness != crate::core::harness::Harness::Pi
+                }) {
+                " · ctrl+g shared chat/model"
+            } else {
+                ""
+            };
+            format!(" ⧉ {}{doing}{switch} · ctrl+l back ", t.session)
         } else {
             format!(" ⧉ {} · the session ended — any key to go back ", t.session)
         };

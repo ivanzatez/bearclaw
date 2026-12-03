@@ -106,6 +106,17 @@ impl From<BackendArg> for Backend {
 
 #[derive(Subcommand)]
 enum Commands {
+    /// Open a shared Claude/Codex chat, optionally importing a live session.
+    Chat {
+        #[arg(conflicts_with = "resume")]
+        target: Option<String>,
+        /// Reopen an imported chat by its original session ID after the source exits.
+        #[arg(long)]
+        resume: Option<String>,
+        /// Open the model picker on entry.
+        #[arg(long)]
+        model_picker: bool,
+    },
     /// List the live Claude sessions
     #[command(visible_alias = "ls")]
     List {
@@ -1295,6 +1306,11 @@ set one with: bearclaw config set hosts.{h}.ssh <alias>"
                 window,
             },
         )?,
+        Commands::Chat {
+            target,
+            resume,
+            model_picker,
+        } => return bearclaw::cli::chat::run(target.as_deref(), resume.as_deref(), model_picker),
         Commands::Harness { cmd } => match cmd {
             HarnessCmd::List { json, no_models } => commands::harness_list(json, !no_models)?,
         },

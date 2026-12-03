@@ -3,6 +3,7 @@
 pub mod analysis;
 pub mod brain;
 pub mod brief;
+pub mod chat;
 pub mod claw;
 pub mod commands;
 pub mod config_cmd;

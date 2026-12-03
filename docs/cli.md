@@ -836,3 +836,11 @@ bearclaw mcp --http [--bind 127.0.0.1] [--port 7778] --token-file ~/.config/bear
 | 127 | a required tool (tmux, node) was not found |
 
 `exec` and `ssh` return the remote command's own exit code.
+
+### Shared terminal chat
+
+Open an idle local Claude or Codex session in **Sessions** and press **Ctrl+G**. Bearclaw imports its current transcript, opens a shared chat in the same directory and shows the model picker. Use **↑/↓** and **Enter** to choose. Type `/model` or press **Ctrl+G** between turns to change models. Continue working in this chat after the initial import. The original CLI keeps its own independent history.
+
+Run `bearclaw chat <session>` for the same chat directly in a terminal, or `bearclaw chat` for a shared conversation for the current directory. After closing an imported chat, `bearclaw chat --resume <original-session-id>` reopens it even if the original agent has exited. Use **Ctrl+L** inside the dashboard to leave a running chat, **Ctrl+C** during a turn to stop it, and `/quit` at the prompt to close the chat. **PgUp/PgDn** scroll history and **Ctrl+T** expands tool output.
+
+The local MVP requires Python 3 with curses on macOS or Linux. Both agents use their configured local launch commands. Turns use the CLIs' noninteractive modes, so operations requiring an interactive approval can fail. The chat stores portable text and tool history. Images and private reasoning are omitted. Each turn includes a bounded recent history and the location of the complete shared journal for earlier messages.

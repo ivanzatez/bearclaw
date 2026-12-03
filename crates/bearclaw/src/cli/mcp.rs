@@ -21,6 +21,7 @@ const PROTOCOL_VERSIONS: &[&str] = &["2025-06-18", "2025-03-26", "2024-11-05"];
 /// Commands that need a terminal or never return: attach, editor, dashboard, servers.
 const SKIP_COMMANDS: &[&str] = &[
     "watch",
+    "chat",
     "enter",
     "last",
     "new",

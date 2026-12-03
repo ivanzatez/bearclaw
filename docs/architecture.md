@@ -958,3 +958,7 @@ brought back by hand for `restore.keepClosedDays` (default 7; `0` = off), the ne
   the control operations in `core::backend`; everything above picks it up.
 - **The Claude Code skill** (`bearclaw skill install`) teaches an agent to use `bearclaw` itself —
   e.g. to hand work off to another session.
+
+### Shared chat storage
+
+The terminal chat keeps a private SQLite journal per imported session ID or, for a standalone conversation, per working directory under `$XDG_STATE_HOME/bearclaw/chats` (default `~/.local/state/bearclaw/chats`). A single writer holds an advisory lock. The initial import follows the active Claude transcript branch or Codex response history. Subsequent turns record text and tool events from the selected CLI directly in this journal. Dashboard chats use a dedicated tmux session so leaving the view preserves ongoing work.
