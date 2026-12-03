@@ -377,6 +377,10 @@ struct Dash {
     /// Recorded on every draw so a click can be mapped back to a row. Zeroed
     /// while the help overlay is up, so a tap on the overlay can't select and
     /// focus the row underneath it.
+    close_button: Rect,
+    close_yes: Rect,
+    close_cancel: Rect,
+    close_dialog: Option<std::result::Result<Session, String>>,
     list_area: Rect,
     item_height: u16,
     /// Whether the last frame actually drew the events pane — `e` toggles
@@ -919,6 +923,10 @@ fn run_tui(o: WatchOpts) -> Result<()> {
         force_two_row: resolve_rows(o.rows),
         events: None,
         list_area: Rect::default(),
+        close_button: Rect::default(),
+        close_yes: Rect::default(),
+        close_cancel: Rect::default(),
+        close_dialog: None,
         item_height: 1,
         events_shown: false,
         tiny: false,
@@ -1167,6 +1175,24 @@ fn run_tui(o: WatchOpts) -> Result<()> {
         }
         let ev = event::read().map_err(Error::Io)?;
 
+        if dash.close_dialog.is_some() {
+            let yes = matches!(ev, Event::Key(k) if k.kind == KeyEventKind::Press && matches!(k.code,KeyCode::Char('y'|'Y')) && k.modifiers.intersection(KeyModifiers::CONTROL|KeyModifiers::ALT).is_empty())
+                || matches!(ev,Event::Mouse(m) if m.kind==MouseEventKind::Down(MouseButton::Left) && dash.close_yes.contains((m.column,m.row).into()));
+            let cancel = matches!(ev,Event::Key(k) if k.kind == KeyEventKind::Press && matches!(k.code, KeyCode::Esc|KeyCode::Enter|KeyCode::Char('n'|'N')))
+                || matches!(ev,Event::Mouse(m) if m.kind==MouseEventKind::Down(MouseButton::Left) && dash.close_cancel.contains((m.column,m.row).into()));
+            if yes {
+                if let Some(Ok(s)) = dash.close_dialog.take() {
+                    match backend::close_selected(&s) {
+                        Ok(()) => log.insert(0, Ev::now("·", format!("closed {}", s.headline()))),
+                        Err(e) => dash.close_dialog = Some(Err(e.to_string())),
+                    }
+                    last_poll = None;
+                }
+            } else if cancel {
+                dash.close_dialog = None;
+            }
+            continue;
+        }
         // Renaming swallows the whole input stream until it's applied or
         // cancelled — mouse events included. A stray tap used to fall through to
         // `mouse_action`, move the selection *and* focus another terminal, and
@@ -1494,6 +1520,12 @@ fn run_tui(o: WatchOpts) -> Result<()> {
 
         let action = match ev {
             Event::Key(k) if k.kind != KeyEventKind::Release => keys::action(k),
+            Event::Mouse(m)
+                if m.kind == MouseEventKind::Down(MouseButton::Left)
+                    && dash.close_button.contains((m.column, m.row).into()) =>
+            {
+                Action::CloseSession
+            }
             Event::Mouse(m) => {
                 keys::mouse_action(m, dash.list_area, dash.list.offset(), dash.item_height)
             }
@@ -1511,6 +1543,13 @@ fn run_tui(o: WatchOpts) -> Result<()> {
             Action::Quit if dash.help => dash.help = false,
             Action::Quit => break,
             Action::Refresh => last_poll = None,
+            Action::CloseSession => {
+                if !dash.help
+                    && let Some(s) = visible.get(sel)
+                {
+                    dash.close_dialog = Some(Ok(s.clone()));
+                }
+            }
             // Pin the target now: `sel` is recomputed from the live rows every
             // iteration, so by the time ⏎ lands it may point at someone else.
             Action::Rename => {
@@ -2368,6 +2407,39 @@ fn draw_in(
             render_events(f, chunks[2], log, &plan);
         }
     }
+    if let Some(request) = &dash.close_dialog {
+        let dialog = centered_rect(64, 8, f.area());
+        f.render_widget(Clear, dialog);
+        let text = match request {
+            Ok(session) => format!(
+                "Close {}?\n{} · {}\nClosing stops any work in this session.",
+                session.headline(),
+                session.tmux_session.as_deref().unwrap_or("terminal"),
+                session.status
+            ),
+            Err(error) => error.clone(),
+        };
+        let block = Block::bordered()
+            .border_type(BorderType::Rounded)
+            .title(" Close session ");
+        let inner = block.inner(dialog);
+        f.render_widget(
+            Paragraph::new(text).wrap(Wrap { trim: false }).block(block),
+            dialog,
+        );
+        let y = inner.bottom().saturating_sub(1);
+        dash.close_cancel = Rect::new(inner.x, y, inner.width.min(14), 1);
+        f.render_widget(Paragraph::new("[ Esc Cancel ]"), dash.close_cancel);
+        dash.close_yes = Rect::default();
+        if request.is_ok() && inner.width >= 28 {
+            dash.close_yes = Rect::new(inner.right() - 11, y, 11, 1);
+            f.render_widget(
+                Paragraph::new("[ Y Close ]").style(Style::default().fg(Color::Red)),
+                dash.close_yes,
+            );
+        }
+        dash.list_area = Rect::default();
+    }
     if dash.help {
         render_help(f);
         // The overlay owns every cell it covers: without this a tap on it maps
@@ -2603,6 +2675,7 @@ fn render_sessions(
     ctx: &BearclawCtx,
     dash: &mut Dash,
 ) {
+    dash.close_button = Rect::default();
     if area.height == 0 || area.width == 0 {
         dash.list_area = Rect::default();
         return;
@@ -2620,6 +2693,15 @@ fn render_sessions(
     };
     let inner = block.inner(area);
     f.render_widget(block, area);
+    if !rows.is_empty() && area.width >= 22 && !dash.help {
+        let label = "[ ^D Close ]";
+        let w = label.len() as u16;
+        dash.close_button = Rect::new(area.right() - w - 1, area.y, w, 1);
+        f.render_widget(
+            Paragraph::new(label).style(Style::default().fg(Color::Yellow)),
+            dash.close_button,
+        );
+    }
     if inner.height == 0 || inner.width == 0 {
         dash.list_area = Rect::default();
         return;
@@ -2721,13 +2803,14 @@ fn render_events(f: &mut ratatui::Frame, area: Rect, log: &[Ev], plan: &Plan) {
 }
 
 fn render_help(f: &mut ratatui::Frame) {
-    const BINDS: [(&str, &str); 17] = [
+    const BINDS: [(&str, &str); 18] = [
         ("Tab ⇧Tab", "switch tab (also ⇧← ⇧→, or tap)"),
         ("d →", "open a session: screen, brief, send"),
         ("1-9 0", "jump to that row and focus it"),
         ("⏎ / o", "open chat / original terminal"),
         ("ctrl+l", "back from an open session"),
         ("c", "start a new session"),
+        ("ctrl+d", "close the selected session"),
         ("ctrl+g", "choose Claw’s agent/model (Claw tab)"),
         ("↑↓ jk", "move the selection"),
         ("tap", "select + focus (mouse/touch)"),
@@ -2833,6 +2916,10 @@ mod tests {
             force_two_row: None,
             events: None,
             list_area: Rect::default(),
+            close_button: Rect::default(),
+            close_yes: Rect::default(),
+            close_cancel: Rect::default(),
+            close_dialog: None,
             item_height: 1,
             events_shown: false,
             tiny: false,

@@ -102,6 +102,7 @@ tab works too. On any tab the **⟳ refresh** button (top right) or `r` reloads 
   - **Enter** opens the shared chat for an idle Claude/Codex tmux session. Type `/model` to choose a model. **o** opens its original terminal; **Ctrl+L**
     (or clicking the header) goes back to the list and the session keeps running. An iTerm session
     just gets its tab focused instead.
+  - **Ctrl+D** or **Close** on the list closes the selected session after confirmation.
   - **`d`** — open a session up close (its screen, brief, and a box to send it a message).
   - **`n`** rename a session, **`?`** shows all keys.
 - **Claw** — **Ctrl+G** opens the agent and model picker. Choose Claude Code or Codex with ←/→,

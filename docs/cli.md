@@ -318,6 +318,7 @@ Sessions tab:
 | key | does |
 | --- | --- |
 | `1`–`9`, `0` | jump to that row and open it |
+| Ctrl+D or **Close** | Close the selected session and its associated shared chat. Confirm with **Y** or click **Close** in the dialog. **Esc** cancels. |
 | Enter, space, `l` (and Ctrl-J) | open the selected session (shared chat for idle Claude/Codex sessions in tmux, **o** for the original terminal): a **tmux** session opens *inside* the dashboard (a real terminal under the tab bar — every key, paste and wheel scroll goes to it; **Ctrl+L** (or Ctrl+], or a tap on the header line / the Sessions tab) comes back to the list, the session keeps running — Ctrl+L therefore never reaches the program inside); an iTerm session gets its tab focused. A left-button drag over the screen selects text (double-click selects a word); on release it's copied — `pbcopy` locally, an OSC 52 escape when bearclaw is running over ssh or mosh. Left clicks/drags are bearclaw's (the session only ever receives the wheel), so this doesn't disturb a program that reads the mouse |
 | `c` | start a new session in tmux — a small picker for the agent (Claude/Codex/…), its model and the directory (prefilled with this host's first `spawnDirs` entry, else the current one); the last agent + model chosen is the default ([spawn-pref](#harnesses)). Launches that agent there (Claude minus a shell-wide `ANTHROPIC_MODEL`, so a picked model or its own default wins) and opens it inside. `R` on the PRs tab reuses the same last choice |
 | ↑/↓, `k`/`j`, scroll | move the selection |

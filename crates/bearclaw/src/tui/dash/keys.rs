@@ -20,6 +20,7 @@ pub enum Action {
     /// Focus the terminal of the currently selected session.
     Focus,
     NativeTerminal,
+    CloseSession,
     /// Select row `n` (0-based) **and** focus it — one keypress, one tap. The
     /// gutter shows `n + 1`, so `1` is the first row and `0` the tenth.
     JumpTo(usize),
@@ -108,6 +109,7 @@ pub fn action(k: KeyEvent) -> Action {
             // LF-as-Return. See the module docs.
             KeyCode::Char('j') => Action::Focus,
             KeyCode::Char('n') => Action::SuggestNameAll,
+            KeyCode::Char('d') => Action::CloseSession,
             _ => Action::None,
         };
     }

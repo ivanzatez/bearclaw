@@ -66,6 +66,121 @@ fn require_handle(s: &Session) -> Result<&str> {
     })
 }
 
+/// Close only the pinned terminal instance, even if the list has reordered.
+pub fn close_selected(session: &Session) -> Result<()> {
+    deny_fixture()?;
+    let rows = crate::core::discovery::discover_checked().map_err(Error::Other)?;
+    let still_live = rows.iter().any(|r| {
+        r.row_key() == session.row_key()
+            && r.backend == session.backend
+            && r.handle == session.handle
+    });
+    if !still_live {
+        return Err(Error::Other(
+            "The selected session has changed or already closed.".into(),
+        ));
+    }
+    if rows.iter().any(|r| {
+        r.pid != session.pid
+            && session.handle.is_some()
+            && r.handle == session.handle
+            && r.backend == session.backend
+    }) {
+        return Err(Error::Other(
+            "This terminal also hosts another live session.".into(),
+        ));
+    }
+    if let Some(sid) = &session.session_id
+        && !rows
+            .iter()
+            .any(|r| r.pid != session.pid && r.session_id == session.session_id)
+    {
+        close_chat_pane(sid)?;
+    }
+    match session.backend {
+        Backend::Tmux => kill_pane(require_handle(session)?),
+        Backend::Iterm => osa(
+            &format!(
+                r#"{ITERM_FIND}
+on run argv
+  set s to findSession(item 1 of argv)
+  if s is missing value then error "session not found"
+  tell application "iTerm2" to tell s to close
+end run"#
+            ),
+            &[require_handle(session)?],
+        )
+        .map(|_| ()),
+        Backend::Unknown => Err(Error::Other(
+            "This session has no controllable terminal.".into(),
+        )),
+    }
+}
+
+fn kill_pane(pane: &str) -> Result<()> {
+    if !pane
+        .strip_prefix('%')
+        .is_some_and(|id| id.parse::<u64>().is_ok())
+    {
+        return Err(Error::Other(
+            "No exact tmux pane ID for this session.".into(),
+        ));
+    }
+    let out = crate::core::tools::tmux_cmd()
+        .args(["kill-pane", "-t", pane])
+        .output()?;
+    tmux_ok(out, "close pane")
+}
+
+fn close_chat_pane(sid: &str) -> Result<()> {
+    let name = format!("bc-chat-{sid}");
+    let out = match crate::core::tools::tmux_cmd()
+        .args([
+            "list-panes",
+            "-a",
+            "-F",
+            "#{session_name}\t#{pane_id}\t#{pane_pid}\t#{pane_start_command}",
+        ])
+        .output()
+    {
+        Ok(out) if out.status.success() => out,
+        _ => return Ok(()),
+    };
+    for line in String::from_utf8_lossy(&out.stdout).lines() {
+        let fields: Vec<_> = line.splitn(4, '\t').collect();
+        if let [owner, pane, pid, cmd] = fields.as_slice()
+            && *owner == name
+            && cmd.contains(" --local chat ")
+            && let Ok(pid) = pid.parse::<i64>()
+        {
+            // The chat runs the turn in a separate process group. Its Ctrl+C handler
+            // stops that group and waits for it before the UI terminal is removed.
+            let table = crate::core::procs::table();
+            if let Some(ui) = table.iter().find(|p| {
+                p.ppid == pid
+                    && p.name
+                        .rsplit('/')
+                        .next()
+                        .is_some_and(|n| n.to_ascii_lowercase().starts_with("python"))
+            }) && table.iter().any(|p| p.ppid == ui.pid)
+            {
+                send_keys(pane, &["C-c"])?;
+                let until = std::time::Instant::now() + std::time::Duration::from_secs(5);
+                while crate::core::procs::table().iter().any(|p| p.ppid == ui.pid) {
+                    if std::time::Instant::now() >= until {
+                        return Err(Error::Other(
+                            "The shared chat is still stopping its turn. Try closing again.".into(),
+                        ));
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(100));
+                }
+            }
+            kill_pane(pane)?;
+        }
+    }
+    Ok(())
+}
+
 pub fn peek(s: &Session) -> Result<String> {
     deny_fixture()?;
     let handle = require_handle(s)?;
