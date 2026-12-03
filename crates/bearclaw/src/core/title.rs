@@ -354,6 +354,19 @@ pub fn apply_rename(s: &Session, title: &str, o: RenameOpts) -> Result<RenameOut
     {
         return Ok(RenameOutcome::Held(h, h.message(s)));
     }
+    if s.is_standalone_chat()
+        && let Some(pane) = &s.handle
+    {
+        let output = crate::core::tools::tmux_cmd()
+            .args(["rename-window", "-t", pane, "--", title])
+            .output()?;
+        if !output.status.success() {
+            return Err(Error::Other(
+                String::from_utf8_lossy(&output.stderr).trim().into(),
+            ));
+        }
+        return Ok(RenameOutcome::Sent(None));
+    }
     backend::send(s, &s.harness.rename_command(title))?;
     if !o.sync_tmux {
         return Ok(RenameOutcome::Sent(None));

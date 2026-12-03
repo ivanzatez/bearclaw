@@ -9,17 +9,28 @@ import sqlite3
 import subprocess
 import sys
 import tempfile
+import time
+import uuid
 from pathlib import Path
 
 
 class Chat:
     def __init__(self, config):
         self.config = config
-        source = config["source"]
+        source = dict(config["source"])
         if not source.get("cwd") and not source.get("saved"):
             raise ValueError("The session working directory is unavailable.")
         self.cwd = Path(source.get("cwd") or ".").resolve(strict=True)
         self.load_models(config["harnesses"])
+        if source.get("fresh"):
+            owner = os.environ.get("BEARCLAW_CHAT_DASHBOARD", "")
+            source["id"] = (
+                owner if re.fullmatch(r"new-[0-9a-f]+-[0-9a-f]+", owner)
+                else "new-" + uuid.uuid4().hex
+            )
+            if source["agent"] not in self.commands:
+                raise ValueError(f"{source['agent']} is unavailable.")
+        self.dashboard_pane = None
         key = source.get("id") or str(self.cwd)
         root = (
             Path(os.environ.get("XDG_STATE_HOME") or Path.home() / ".local/state")
@@ -64,7 +75,7 @@ class Chat:
         else:
             agent = source.get("agent", self.models[0][0])
             with self.db:
-                if source.get("id"):
+                if source.get("id") and not source.get("fresh"):
                     if source.get("status") in ("busy", "waiting"):
                         raise ValueError(
                             "Finish the current turn before importing this session."
@@ -133,6 +144,31 @@ class Chat:
                 "UPDATE turns SET state='interrupted',end_id=(SELECT max(id) FROM messages) WHERE state='running'"
             )
 
+        if sid.startswith("new-") and sid == os.environ.get("BEARCLAW_CHAT_DASHBOARD"):
+            self.dashboard_pane = os.environ.get("TMUX_PANE")
+            self.publish_session()
+
+    def publish_session(self, waiting=False):
+        if not self.dashboard_pane:
+            return
+        first = self.db.execute(
+            "SELECT substr(text,1,160) FROM messages WHERE role='user' ORDER BY id LIMIT 1"
+        ).fetchone()
+        metadata = dict(
+            cwd=str(self.cwd),
+            harness=self.agent,
+            model=self.model or None,
+            title=first[0] if first else None,
+            updated_at=int(time.time() * 1000),
+            status="waiting" if waiting else "busy" if self.turn_id else "idle",
+            waiting_for="approval" if waiting else None,
+        )
+        subprocess.run(
+            [self.config["tmux"], "-u", "set-option", "-p", "-t", self.dashboard_pane,
+             "@bearclaw_chat", json.dumps(metadata)],
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+        )
+
     def load_models(self, harnesses):
         commands = {}
         models = []
@@ -176,6 +212,7 @@ class Chat:
         )
         self.db.commit()
         self.agent, self.model = agent, model
+        self.publish_session()
 
     def append(self, role, text):
         if role == "assistant":
@@ -386,6 +423,7 @@ class Chat:
                         "UPDATE settings SET value='[]' WHERE key=?", (review_key,)
                     )
             self.turn_id = mid
+            self.publish_session()
             self.stream = TurnStream(self.proc, agent, prompt, options)
             if self.activity_path:
                 self.turn_lock = self.activity_path.open("a")
@@ -410,6 +448,7 @@ class Chat:
                     ("done" if completed else "interrupted", self.turn_id),
                 )
             self.turn_id = None
+            self.publish_session()
         if self.turn_lock:
             self.turn_lock.close()
             self.turn_lock = None

@@ -148,6 +148,13 @@ impl Session {
         self.name_source.as_deref() == Some("derived")
     }
 
+    pub fn is_standalone_chat(&self) -> bool {
+        self.tmux_session
+            .as_deref()
+            .and_then(|name| name.strip_prefix("bc-chat-"))
+            .is_some_and(|id| id.starts_with("new-") && self.session_id.as_deref() == Some(id))
+    }
+
     /// Is this session blocked on the user right now?
     pub fn is_waiting(&self) -> bool {
         self.status == "waiting"
@@ -242,6 +249,7 @@ pub struct Pane {
     pub session_name: String,
     /// The pane's `@bearclaw_job_run` option: the job run it belongs to (empty when none).
     pub job_run: String,
+    shared_chat: Option<Box<Session>>,
     /// The pane's `@bearclaw_delegated_from` option: the session that delegated it (empty when none).
     pub delegated_from: String,
 }
@@ -366,6 +374,11 @@ pub fn discover_checked() -> Result<Vec<Session>, String> {
     }
     crate::core::context::apply_native_1m(out.iter_mut().filter_map(|s| s.context.as_mut()));
     out.extend(discover_harnesses(&panes));
+    out.extend(
+        panes
+            .values()
+            .filter_map(|p| p.shared_chat.as_deref().cloned()),
+    );
     out.sort_by_key(|s| std::cmp::Reverse(s.updated_at.unwrap_or(0)));
     Ok(out)
 }
@@ -714,7 +727,7 @@ fn tmux_panes() -> HashMap<String, Pane> {
             "list-panes",
             "-a",
             "-F",
-            "#{pane_tty}\t#{session_name}:#{window_index}.#{pane_index}\t#{pane_id}\t#{window_name}\t#{session_name}\t#{@bearclaw_job_run}\t#{@bearclaw_delegated_from}\t#{pane_pid}",
+            "#{pane_tty}\t#{session_name}:#{window_index}.#{pane_index}\t#{pane_id}\t#{window_name}\t#{session_name}\t#{@bearclaw_job_run}\t#{@bearclaw_delegated_from}\t#{@bearclaw_chat}\t#{pane_pid}",
         ])
         .output()
     else {
@@ -751,9 +764,44 @@ fn parse_pane(line: &str) -> Option<(String, Pane)> {
     let session_name = parts.next().unwrap_or("").to_string();
     let job_run = parts.next().unwrap_or("").to_string();
     let delegated_from = parts.next().unwrap_or("").to_string();
+    let metadata = parts.next().unwrap_or("");
+    let shared_chat = (|| {
+        let id = session_name.strip_prefix("bc-chat-")?;
+        if !id.starts_with("new-") || !id.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'-') {
+            return None;
+        }
+        let data: Session = serde_json::from_str(metadata).ok()?;
+        Some(Box::new(Session {
+            session_id: Some(id.into()),
+            pid: parts.next()?.parse().ok()?,
+            backend: Backend::Tmux,
+            handle: Some(pane_id.into()),
+            tmux_session: Some(session_name.clone()),
+            tty: Some(ptty.trim_start_matches("/dev/").into()),
+            tab: Some(window_name.clone()),
+            name: Some(window_name.clone()),
+            name_source: Some(
+                if window_name == "Shared chat" {
+                    "derived"
+                } else {
+                    "user"
+                }
+                .into(),
+            ),
+            cwd: data.cwd,
+            harness: data.harness,
+            model: data.model,
+            status: data.status,
+            waiting_for: data.waiting_for,
+            title: data.title,
+            updated_at: data.updated_at,
+            ..Default::default()
+        }))
+    })();
     Some((
         ptty.to_string(),
         Pane {
+            shared_chat,
             target: target.to_string(),
             pane_id: pane_id.to_string(),
             window_name,

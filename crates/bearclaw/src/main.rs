@@ -116,6 +116,11 @@ enum Commands {
         /// Use the operator workspace and its last shared conversation.
         #[arg(long, hide = true, conflicts_with = "resume")]
         claw: bool,
+        /// Start a separate conversation in the current directory with Claude or Codex.
+        #[arg(long, value_parser = ["claude", "codex"], conflicts_with_all = ["target", "resume", "claw"])]
+        new: Option<String>,
+        #[arg(long, requires = "new")]
+        model: Option<String>,
         /// Open the model picker on entry.
         #[arg(long)]
         model_picker: bool,
@@ -1317,12 +1322,16 @@ set one with: bearclaw config set hosts.{h}.ssh <alias>"
             resume,
             model_picker,
             claw,
+            new,
+            model,
         } => {
             return bearclaw::cli::chat::run(
                 target.as_deref(),
                 resume.as_deref(),
                 model_picker,
                 claw,
+                new.as_deref(),
+                model.as_deref(),
             );
         }
         Commands::Harness { cmd } => match cmd {

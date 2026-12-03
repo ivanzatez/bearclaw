@@ -759,9 +759,11 @@ class Terminal:
             dirty = True
             if kind == "approval":
                 self.approvals.append(value)
+                self.chat.publish_session(waiting=bool(self.approvals))
                 self.approval_offset = 0
             elif kind == "withdraw":
                 self.approvals = [r for r in self.approvals if r[0] != value]
+                self.chat.publish_session(waiting=bool(self.approvals))
                 self.approval_offset = 0
             elif kind == "phase":
                 self.chat.record_phase(value)
@@ -808,6 +810,7 @@ class Terminal:
                 except OSError as error:
                     self.notice = str(error)
                 self.approvals.pop(0)
+                self.chat.publish_session(waiting=bool(self.approvals))
                 self.approval_offset = 0
             elif k in (curses.KEY_NPAGE, curses.KEY_DOWN):
                 self.approval_offset += (

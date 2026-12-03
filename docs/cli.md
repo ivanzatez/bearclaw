@@ -836,6 +836,8 @@ bearclaw mcp --http [--bind 127.0.0.1] [--port 7778] --token-file ~/.config/bear
 
 ### Shared terminal chat
 
+Press **c** in **Sessions**, choose Claude or Codex, a model and a directory, then press **Enter** to start a fresh shared chat. Each new chat has its own history, including when you start several in the same directory. From a terminal use `bearclaw chat --new claude` or `bearclaw chat --new codex`, with optional `--model <id>`.
+
 Press **Enter** on an idle local Claude or Codex tmux session in **Sessions** to open its shared chat directly. Press **o** on the row to open the original terminal. Bearclaw imports the conversation on first use. In the model picker, type to filter by provider or model, then use **↑/↓** and **Enter** to choose. Type `/model` or press **Ctrl+G** between turns to change models. Use `/resume` or its alias `/continue` for one searchable conversation history in the current project. Both accept optional search text. The picker includes saved Bearclaw conversations and indexed Claude and Codex sessions. Continue working in this chat after the initial import. The original CLI keeps its own independent history.
 
 Run `bearclaw chat <session>` for the same chat directly in a terminal, or `bearclaw chat` for a shared conversation for the current directory. After closing an imported chat, `bearclaw chat --resume <original-session-id>` reopens it even if the original agent has exited. Use **Ctrl+L** inside the dashboard to leave a running chat, **Ctrl+C** during a turn to stop it, and `/quit` at the prompt to close the chat. **Shift+Enter** inserts a newline, **Enter** sends, **Ctrl+J** also inserts a newline. **PgUp/PgDn** scroll history and **Ctrl+T** expands tool output.

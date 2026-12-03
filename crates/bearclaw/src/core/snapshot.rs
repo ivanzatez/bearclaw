@@ -550,6 +550,13 @@ fn flags_beyond(launcher: &str, flags: &[String]) -> Vec<String> {
 /// `cd <cwd> && <launcher> <flags the launcher lacks> --resume <sessionId>`.
 pub fn resume_line(launcher: &str, cwd: &str, c: &ClaudeSnap) -> String {
     use crate::core::backend::{Prompt, launch_command};
+    if c.extra.get("sharedChat") == Some(&Value::Bool(true)) {
+        let id = tools::shq_min(&c.session_id);
+        return format!(
+            "cd {} && exec env BEARCLAW_CHAT_DASHBOARD={id} bearclaw --local chat --resume {id}",
+            tools::shq(cwd)
+        );
+    }
     if c.harness != Harness::Claude {
         // Codex / pi keep only `--model <id>` (see `place`), under their own launcher.
         let model = c.flags.iter().skip_while(|f| *f != "--model").nth(1);
@@ -762,6 +769,11 @@ fn claude_of(s: &Session) -> Option<ClaudeSnap> {
         cwd: s.cwd.clone(),
         title: Some(s.display_title.clone().unwrap_or_else(|| s.headline())),
         harness: s.harness,
+        extra: if s.is_standalone_chat() {
+            Map::from_iter([("sharedChat".into(), Value::Bool(true))])
+        } else {
+            Map::new()
+        },
         ..Default::default()
     })
 }

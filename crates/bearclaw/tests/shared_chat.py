@@ -54,6 +54,21 @@ class SharedChatTest(unittest.TestCase):
             },
         }
 
+    def test_fresh_sessions_in_one_directory_have_independent_histories(self):
+        for agent in ("claude", "codex"):
+            source = dict(cwd=str(self.root), agent=agent, model="chosen", fresh=True)
+            with patch.dict(os.environ, BEARCLAW_CHAT_DASHBOARD=""):
+                chat = Chat({**self.config, "source": source})
+            self.assertEqual((chat.agent, chat.model), (agent, "chosen"))
+            self.assertEqual(chat.db.execute("SELECT COUNT(*) FROM messages").fetchone(), (0,))
+            chat.append("user", agent + " conversation")
+            key = chat.path.stem
+            chat.close()
+            reopened = Chat({**self.config, "source": dict(id=key, saved=True)})
+            self.assertEqual(reopened.db.execute("SELECT text FROM messages").fetchall(),
+                             [(agent + " conversation",)])
+            reopened.close()
+
     def test_import_switch_and_reopen(self):
         items = [
             {

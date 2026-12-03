@@ -31,6 +31,7 @@ the web app are views on top of it.
 Pure logic plus thin process wrappers; no printing. Everything a future front-end needs is here:
 
 - **discovery** — builds the list of live sessions (see [below](#session-discovery)).
+- **Shared terminal chats** started with **c** have their own journal and tmux pane. The pane publishes its model and activity for session discovery, so the chat has a Sessions row before the first turn and keeps it across model changes.
 - **backend** — per-backend control: read the screen, type text, press keys, focus, spawn.
   - tmux: `capture-pane -p -J`, `send-keys -l -- <text>` in pieces of at most 512 bytes + `Enter` (Claude Code takes a bigger burst as a paste and drops the first ~1 KB of a write longer than that; multi-line text: `load-buffer` + `paste-buffer -p`, since `send-keys -l` drops newlines), `new-session` / `new-window`.
   - iTerm: AppleScript via `osascript`; values are passed as argv, never interpolated into the

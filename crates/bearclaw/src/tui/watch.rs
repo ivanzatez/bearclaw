@@ -1123,7 +1123,8 @@ fn run_tui(o: WatchOpts) -> Result<()> {
             dash.spawning = None;
             match result {
                 Ok(session) => {
-                    open_tmux(&session, None, &mut dash, &mut log);
+                    let id = session.strip_prefix("bc-chat-").map(str::to_owned);
+                    open_tmux(&session, id, &mut dash, &mut log);
                     // The new session should show up in the list right away.
                     last_poll = None;
                 }
@@ -1936,6 +1937,8 @@ fn start_chat_terminal(
                 "-d",
                 "-s",
                 &name,
+                "-n",
+                "Shared chat",
                 "-e",
                 &format!("BEARCLAW_CHAT_DASHBOARD={sid}"),
             ])
@@ -2071,6 +2074,10 @@ fn spawn_session(
 ) -> Receiver<std::result::Result<String, String>> {
     let (tx, rx) = channel();
     std::thread::spawn(move || {
+        if cfg!(unix) && prompt.is_none() && harness != Harness::Pi {
+            let _ = tx.send(new_shared_session(&dir, harness, model.as_deref()));
+            return;
+        }
         let _ = tx.send(start_session(
             &dir,
             prompt.as_deref(),
@@ -2080,6 +2087,37 @@ fn spawn_session(
         ));
     });
     rx
+}
+
+fn new_shared_session(
+    dir: &str,
+    harness: Harness,
+    model: Option<&str>,
+) -> std::result::Result<String, String> {
+    let dir = std::fs::canonicalize(dir).map_err(|e| format!("{dir}: {e}"))?;
+    if !dir.is_dir() {
+        return Err(format!("Not a directory: {}", dir.display()));
+    }
+    let id = format!(
+        "new-{:x}-{:x}",
+        std::process::id(),
+        chrono::Utc::now().timestamp_nanos_opt().unwrap_or_default()
+    );
+    let name = format!("bc-chat-{id}");
+    let mut cmd = crate::core::tools::tmux_cmd();
+    cmd.args(["new-session", "-d", "-s", &name, "-n", "Shared chat", "-c"])
+        .arg(dir)
+        .args(["-e", &format!("BEARCLAW_CHAT_DASHBOARD={id}")])
+        .arg(std::env::current_exe().map_err(|e| e.to_string())?)
+        .args(["--local", "chat", "--new", harness.id()]);
+    if let Some(model) = model {
+        cmd.args(["--model", model]);
+    }
+    let out = cmd.output().map_err(|e| e.to_string())?;
+    if !out.status.success() {
+        return Err(String::from_utf8_lossy(&out.stderr).trim().into());
+    }
+    Ok(name)
 }
 
 /// Start `harness` (its configured launcher) in a new tmux session in `dir`, with `prompt` as its

@@ -95,7 +95,14 @@ pub fn close_selected(session: &Session) -> Result<()> {
             .iter()
             .any(|r| r.pid != session.pid && r.session_id == session.session_id)
     {
-        close_chat_pane(sid)?;
+        let closed = close_chat_pane(sid)?;
+        if session
+            .handle
+            .as_ref()
+            .is_some_and(|handle| closed.contains(handle))
+        {
+            return Ok(());
+        }
     }
     match session.backend {
         Backend::Tmux => kill_pane(require_handle(session)?),
@@ -132,7 +139,8 @@ fn kill_pane(pane: &str) -> Result<()> {
     tmux_ok(out, "close pane")
 }
 
-fn close_chat_pane(sid: &str) -> Result<()> {
+fn close_chat_pane(sid: &str) -> Result<Vec<String>> {
+    let mut closed = Vec::new();
     let name = format!("bc-chat-{sid}");
     let out = match crate::core::tools::tmux_cmd()
         .args([
@@ -144,7 +152,7 @@ fn close_chat_pane(sid: &str) -> Result<()> {
         .output()
     {
         Ok(out) if out.status.success() => out,
-        _ => return Ok(()),
+        _ => return Ok(closed),
     };
     for line in String::from_utf8_lossy(&out.stdout).lines() {
         let fields: Vec<_> = line.splitn(4, '\t').collect();
@@ -176,9 +184,10 @@ fn close_chat_pane(sid: &str) -> Result<()> {
                 }
             }
             kill_pane(pane)?;
+            closed.push(pane.to_string());
         }
     }
-    Ok(())
+    Ok(closed)
 }
 
 pub fn peek(s: &Session) -> Result<String> {
