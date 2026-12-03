@@ -127,7 +127,11 @@ def message_lines(role, value, width, expanded, names):
         ):
             output = item.get("aggregatedOutput") or item.get("aggregated_output") or ""
             code = item.get("exitCode", item.get("exit_code"))
-            value = (f"Exit {code}\n" if code is not None else "") + output
+            value = (f"Exit {code}\n" if code is not None else "") + (
+                pretty_json(output) or output
+            )
+        elif isinstance(item, (list, dict)):
+            value = json.dumps(item, ensure_ascii=False, indent=2)
     else:
         if model and model != "default":
             label += "  ·  " + names.get((agent, model), model)
@@ -141,32 +145,7 @@ def message_lines(role, value, width, expanded, names):
             agent, ""
         )
         yield tone, True, marker + label
-    fenced = False
-    for line in value.expandtabs(4).splitlines():
-        stripped = line.lstrip()
-        if role != "tool" and stripped.startswith("```"):
-            if not fenced:
-                yield "muted", False, "  ┌ " + stripped[3:].strip()
-            else:
-                yield "muted", False, "  └"
-            fenced = not fenced
-            continue
-        prefix = "  │ " if fenced or role == "tool" else "  "
-        style = "code" if fenced else ("muted" if role in ("tool", "summary") else "")
-        if fenced and line.startswith(("+", "-")):
-            style = "plus" if line.startswith("+") else "minus"
-        # Preserve whitespace in preformatted blocks and prefer a word boundary in prose.
-        room = max(2, width - len(prefix))
-        while True:
-            part = fit_text(line, room)
-            if part != line and not fenced and role != "tool":
-                boundary = part.rfind(" ")
-                if boundary > room // 2:
-                    part = part[: boundary + 1]
-            yield style, False, prefix + part
-            if len(part) == len(line):
-                break
-            line = line[len(part) :]
+    yield from formatted_lines(role, value, width)
 
 
 def draft_lines(text, cursor, width):

@@ -14,6 +14,7 @@ for name in [
     "import_history.py",
     "chat.py",
     "conversations.py",
+    "markdown.py",
     "presentation.py",
     "transport.py",
     "reviews.py",
@@ -214,6 +215,34 @@ class SharedChatTest(unittest.TestCase):
         )
         self.assertIn("app-server", args)
         self.assertEqual(opts["sandbox"], "read-only")
+
+    def test_table_alignment_wrapping_and_narrow_fallback(self):
+        message = "| Name | Score | Details |\n|:---|---:|:---:|\n| 土 | 7 | **done** |\n| `a|b` | 120 | long words |"
+        render = module["formatted_lines"]
+        wide = [s for _, _, s in render("codex", message, 48)]
+        widths = [
+            [module["display_width"](col) for col in row.split(" │ ")]
+            for row in (wide[0], wide[2], wide[3])
+        ]
+        self.assertEqual(widths[0], widths[1])
+        self.assertEqual(widths[0], widths[2])
+        self.assertIn("a|b", wide[3])
+        self.assertNotIn("**", wide[2])
+        self.assertIn("┼", wide[1])
+        narrow = [s for _, _, s in render("claude", message, 19)]
+        self.assertTrue(all(module["display_width"](s) <= 19 for s in narrow))
+        self.assertTrue(any("Score  120" in s for s in narrow))
+        self.assertEqual(module["table_cells"](r"| A\|B | `x|y` |"), ["A|B", "`x|y`"])
+
+    def test_structured_blocks_preserve_code_and_format_json(self):
+        render = module["formatted_lines"]
+        message = '# Result\n- item\n```text\n| A | B |\n|---|---|\n```\n```json\n{"a":[1,2]}\n```'
+        lines = list(render("codex", message, 42))
+        self.assertIn(("", True, "  Result"), lines)
+        self.assertIn(("", False, "  • item"), lines)
+        self.assertTrue(any("|---|---|" in s for _, _, s in lines))
+        self.assertTrue(any('"a": [' in s for _, _, s in lines))
+        self.assertGreater(len(list(render("claude", '{"a":[1,2]}', 42))), 5)
 
     def test_multiline_draft_preserves_cursor_and_requires_enter_to_send(self):
         from unittest.mock import Mock
