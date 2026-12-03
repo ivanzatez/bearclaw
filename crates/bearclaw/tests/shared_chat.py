@@ -10,7 +10,15 @@ from unittest.mock import patch
 
 chat_dir = Path(__file__).resolve().parents[1] / "src/core/chat"
 module = {"__name__": "shared_chat"}
-for name in ["import_history.py", "chat.py", "conversations.py"]:
+for name in [
+    "import_history.py",
+    "chat.py",
+    "conversations.py",
+    "presentation.py",
+    "transport.py",
+    "reviews.py",
+    "terminal.py",
+]:
     script = chat_dir / name
     exec(compile(script.read_text(), str(script), "exec"), module)
 Chat = module["Chat"]
@@ -161,6 +169,70 @@ class SharedChatTest(unittest.TestCase):
                 self.assertIn("Codex history", reopened.prompt("continue"))
             finally:
                 reopened.close()
+
+    def test_search_and_recall_older_shared_history(self):
+        chat = Chat({**self.config, "source": {"cwd": str(self.root)}})
+        self.addCleanup(chat.close)
+        chat.append("user", "The receipt for Project Orchid is R-308.")
+        chat.append("tool", "padding " * 16000)
+        chat.choose("claude", "opus")
+        self.assertIn("R-308", chat.prompt("Find the Orchid receipt"))
+        first = chat.find_messages("orchid receipt")
+        self.assertEqual(len(first), 1)
+        chat.append("assistant", "Second receipt for Orchid")
+        self.assertEqual(len(chat.find_messages("orchid receipt")), 2)
+        self.assertEqual(chat.find_messages("missing"), [])
+
+    def test_live_events_keep_public_summary_and_hold_tool_decisions(self):
+        from unittest.mock import Mock
+
+        stream = module["TurnStream"](Mock(), "codex", "", {})
+        item = {
+            "type": "reasoning",
+            "summary": ["Checking tests"],
+            "content": ["private"],
+        }
+        self.assertEqual(
+            list(stream.events({"method": "item/completed", "params": {"item": item}})),
+            [("summary", "Checking tests")],
+        )
+        req = {
+            "id": 17,
+            "method": "item/commandExecution/requestApproval",
+            "params": {"command": "build"},
+        }
+        [(kind, request)] = list(stream.events(req))
+        self.assertEqual(kind, "approval")
+        stream.proc.stdin.write.assert_not_called()
+        stream.decide(request, False)
+        self.assertEqual(
+            json.loads(stream.proc.stdin.write.call_args.args[0]),
+            {"id": 17, "result": {"decision": "decline"}},
+        )
+        args, opts = module["launch_options"](
+            "codex", ["codex", "-s", "read-only"], "", self.root, True
+        )
+        self.assertIn("app-server", args)
+        self.assertEqual(opts["sandbox"], "read-only")
+
+    def test_multiline_draft_preserves_cursor_and_requires_enter_to_send(self):
+        from unittest.mock import Mock
+
+        ui = module["Terminal"].__new__(module["Terminal"])
+        ui.win = Mock()
+        ui.pick = ui.anchor = None
+        ui.approvals = []
+        ui.busy = ui.pasting = False
+        ui.edit, ui.pos = "ab", 1
+        ui.submit = Mock()
+        for seq in ("\r", "[13;2u", "[27;2;13~"):
+            ui.win.get_wch.side_effect = list(seq)
+            ui.key("\x1b")
+        ui.key("\n")
+        self.assertEqual(ui.edit, "a" + "\n" * 4 + "b")
+        ui.submit.assert_not_called()
+        ui.key("\r")
+        ui.submit.assert_called_once()
 
     def test_private_reasoning_and_abandoned_claude_branch(self):
         rows = [

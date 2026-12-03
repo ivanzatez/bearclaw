@@ -43,11 +43,11 @@ def palette():
         curses.use_default_colors()
         for i, (name, rich, basic) in enumerate(
             (
-                ("claude", 173, curses.COLOR_YELLOW),
-                ("codex", 73, curses.COLOR_CYAN),
-                ("user", 110, curses.COLOR_BLUE),
+                ("claude", 215, curses.COLOR_YELLOW),
+                ("codex", 80, curses.COLOR_CYAN),
+                ("user", 111, curses.COLOR_BLUE),
                 ("muted", 245, curses.COLOR_WHITE),
-                ("code", 146, curses.COLOR_MAGENTA),
+                ("code", 147, curses.COLOR_MAGENTA),
                 ("plus", 108, curses.COLOR_GREEN),
                 ("minus", 167, curses.COLOR_RED),
             ),
@@ -70,6 +70,12 @@ def tool_title(value):
     except ValueError:
         item = None
     if isinstance(item, dict):
+        if item.get("type") == "fileChange":
+            return "Edit  " + ", ".join(
+                c.get("path", "") for c in item.get("changes", [])
+            )
+        if item.get("type") in ("mcpToolCall", "dynamicToolCall"):
+            return "Tool  " + str(item.get("tool") or item.get("name"))
         return str(
             item.get("command") or item.get("name") or item.get("type") or "Tool"
         )
@@ -98,6 +104,9 @@ def message_lines(role, value, width, expanded, names):
         "codex": "Codex",
         "assistant": "Assistant",
         "error": "Error",
+        "summary": "Thinking · summary",
+        "review": "PR reviewer",
+        "verification": "Verify PR review",
     }.get(agent, agent)
     if role == "tool":
         title = tool_title(value).split("\n", 1)[0]
@@ -108,10 +117,30 @@ def message_lines(role, value, width, expanded, names):
         )
         if not expanded:
             return
+        try:
+            item = json.loads(value)
+        except ValueError:
+            item = None
+        if isinstance(item, dict) and item.get("type") in (
+            "commandExecution",
+            "command_execution",
+        ):
+            output = item.get("aggregatedOutput") or item.get("aggregated_output") or ""
+            code = item.get("exitCode", item.get("exit_code"))
+            value = (f"Exit {code}\n" if code is not None else "") + output
     else:
         if model and model != "default":
             label += "  ·  " + names.get((agent, model), model)
-        yield ("minus" if role == "error" else agent), True, label
+        tone = {
+            "error": "minus",
+            "summary": "code",
+            "review": "code",
+            "verification": "code",
+        }.get(role, agent)
+        marker = {"user": "› ", "claude": "◆ ", "codex": "◆ ", "summary": "◇ "}.get(
+            agent, ""
+        )
+        yield tone, True, marker + label
     fenced = False
     for line in value.expandtabs(4).splitlines():
         stripped = line.lstrip()
@@ -123,7 +152,7 @@ def message_lines(role, value, width, expanded, names):
             fenced = not fenced
             continue
         prefix = "  │ " if fenced or role == "tool" else "  "
-        style = "code" if fenced else ("muted" if role == "tool" else "")
+        style = "code" if fenced else ("muted" if role in ("tool", "summary") else "")
         if fenced and line.startswith(("+", "-")):
             style = "plus" if line.startswith("+") else "minus"
         # Preserve whitespace in preformatted blocks and prefer a word boundary in prose.
@@ -165,3 +194,21 @@ def draft_lines(text, cursor, width):
         loc = (len(lines), used)
     lines.append(line)
     return lines, loc
+
+
+def render_message_line(win, y, x, line, tone, bold, width, styles):
+    base = styles.get(tone, 0) | (curses.A_BOLD if bold else 0)
+    if tone or bold:
+        put(win, y, x, line, base, width)
+        return
+    used = 0
+    for part in re.split(r"(`[^`]+`|\*\*[^*]+\*\*)", line):
+        style = base
+        if part.startswith("`") and part.endswith("`") and len(part) > 2:
+            part, style = part[1:-1], styles["code"]
+        elif part.startswith("**") and part.endswith("**") and len(part) > 4:
+            part, style = part[2:-2], curses.A_BOLD
+        put(win, y, x + used, part, style, width - used)
+        used += sum(cell_width(c) for c in part)
+        if used >= width:
+            break

@@ -118,7 +118,20 @@ class Chat:
             activity = root / "activity"
             activity.mkdir(mode=0o700, exist_ok=True)
             self.activity_path = activity / sid
+        setting = self.db.execute(
+            "SELECT value FROM settings WHERE key='ask_permissions'"
+        ).fetchone()
+        self.ask_permissions = bool(setting and setting[0] == "1")
         self.proc = None
+        self.search_index = None
+
+    def set_permissions(self, ask):
+        with self.db:
+            self.db.execute(
+                "INSERT OR REPLACE INTO settings VALUES ('ask_permissions',?)",
+                ("1" if ask else "0",),
+            )
+        self.ask_permissions = ask
 
     def close(self):
         if self.turn_lock:
@@ -140,12 +153,62 @@ class Chat:
         with self.db:
             self.db.execute("INSERT INTO messages(role,text) VALUES(?,?)", (role, text))
 
+    def find_messages(self, query, before=None, limit=60, recall=False):
+        before = before if before is not None else (1 << 63) - 1
+        words = list(dict.fromkeys(re.findall(r"[^\W_]+", query.casefold())))[:16]
+        if not words:
+            if query.strip():
+                return []
+            return self.db.execute(
+                "SELECT id,role,substr(text,1,160) FROM messages "
+                "WHERE id < ? ORDER BY id DESC LIMIT ?",
+                (before, limit),
+            ).fetchall()
+        if self.search_index is None:
+            try:
+                if not self.db.execute(
+                    "SELECT 1 FROM sqlite_master WHERE name='message_search'"
+                ).fetchone():
+                    with self.db:
+                        self.db.execute("BEGIN")
+                        self.db.execute(
+                            "CREATE VIRTUAL TABLE message_search USING fts5("
+                            "text,content='messages',content_rowid='id')"
+                        )
+                        self.db.execute(
+                            "INSERT INTO message_search(message_search) VALUES('rebuild')"
+                        )
+                        self.db.execute(
+                            "CREATE TRIGGER index_message AFTER INSERT ON messages BEGIN "
+                            "INSERT INTO message_search(rowid,text) VALUES(new.id,new.text); END"
+                        )
+                self.search_index = True
+            except sqlite3.OperationalError as error:
+                if "no such module" not in str(error):
+                    raise
+                self.search_index = False
+        join = " OR " if recall else " AND "
+        if self.search_index:
+            return self.db.execute(
+                "SELECT m.id,m.role,snippet(message_search,0,'','',' … ',24) "
+                "FROM message_search JOIN messages m ON m.id=message_search.rowid "
+                "WHERE message_search MATCH ? AND m.id < ? ORDER BY rank,m.id DESC LIMIT ?",
+                (join.join('"' + word + '"*' for word in words), before, limit),
+            ).fetchall()
+        conditions = join.join("instr(lower(text),?) > 0" for _ in words)
+        return self.db.execute(
+            "SELECT id,role,substr(text,1,180) FROM messages WHERE id < ? AND ("
+            + conditions
+            + ") ORDER BY id DESC LIMIT ?",
+            (before, *words, limit),
+        ).fetchall()
+
     def prompt(self, message):
-        # Input is intentionally bounded; keep complete tool output and older turns on disk.
         rows = []
         remaining = 96000
-        for role, value in self.db.execute(
-            "SELECT role,text FROM messages ORDER BY id DESC"
+        earlier = []
+        for mid, role, value in self.db.execute(
+            "SELECT id,role,text FROM messages ORDER BY id DESC"
         ):
             line = dump([role, value])
             if len(line) > remaining:
@@ -158,6 +221,9 @@ class Chat:
                             ]
                         )
                     )
+                hits = self.find_messages(message, before=mid + 1, limit=6, recall=True)
+                for hit_id, hit_role, excerpt in sorted(hits):
+                    earlier.append(dump([hit_id, hit_role, excerpt[:1200]]))
                 break
             rows.append(line)
             remaining -= len(line) + 1
@@ -167,49 +233,48 @@ class Chat:
             "Older text is available in the local SQLite file "
             + str(self.path)
             + " (messages table: id, role, text).\n"
+            + (
+                "Relevant earlier excerpts:\n"
+                + "\n".join(earlier)
+                + "\nRecent messages:\n"
+                if earlier
+                else ""
+            )
             + "\n".join(reversed(rows))
             + "\n\nCurrent user message:\n"
             + message
         )
 
-    def start(self, message):
+    def start(self, message, role="user"):
         agent = self.agent
-        args = list(self.commands[agent])
-        if agent == "claude":
-            args += [
-                "-p",
-                "--output-format",
-                "stream-json",
-                "--verbose",
-                "--no-session-persistence",
-            ]
-        else:
-            args += ["exec", "--ephemeral", "--skip-git-repo-check", "--json"]
-        if self.model:
-            args += ["--model", self.model]
-        if agent == "codex":
-            args += ["-"]
+        args, options = launch_options(
+            agent, self.commands[agent], self.model, self.cwd, self.ask_permissions
+        )
+        prompt = self.prompt(message)
         env = os.environ.copy()
         env.pop("BEARCLAW_CHAT_DASHBOARD", None)
         env.pop("CLAUDECODE", None)
         env.pop("CLAUDE_CODE_ENTRYPOINT", None)
-        with tempfile.TemporaryFile() as prompt:
-            prompt.write(self.prompt(message).encode())
-            prompt.seek(0)
-            self.proc = subprocess.Popen(
-                args,
-                cwd=self.cwd,
-                env=env,
-                stdin=prompt,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE,
-                start_new_session=True,
-                umask=self.child_umask,
-            )
+        self.proc = subprocess.Popen(
+            args,
+            cwd=self.cwd,
+            env=env,
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            start_new_session=True,
+            umask=self.child_umask,
+        )
+        self.stream = TurnStream(self.proc, agent, prompt, options)
         if self.activity_path:
             self.turn_lock = self.activity_path.open("a")
             fcntl.flock(self.turn_lock, fcntl.LOCK_EX)
-        self.append("user", message)
+        self.append(
+            role,
+            message
+            if role == "user"
+            else "Verify the returned PR review and fix confirmed issues locally.",
+        )
         return self.proc
 
     def finish_turn(self):

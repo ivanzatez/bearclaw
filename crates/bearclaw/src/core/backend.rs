@@ -118,9 +118,9 @@ end run"#
 }
 
 fn kill_pane(pane: &str) -> Result<()> {
-    if !pane
+    if pane
         .strip_prefix('%')
-        .is_some_and(|id| id.parse::<u64>().is_ok())
+        .is_none_or(|id| id.parse::<u64>().is_err())
     {
         return Err(Error::Other(
             "No exact tmux pane ID for this session.".into(),

@@ -154,6 +154,10 @@ def codex_items(rows, stats):
             value = text_blocks(content)
             if value and not is_context(value):
                 yield ("text", role, value)
+        elif kind == "reasoning":
+            for part in blocks(payload.get("summary")):
+                if part.get("type") == "summary_text" and part.get("text"):
+                    yield ("text", "summary", part["text"])
         elif kind in {"function_call", "custom_tool_call", "local_shell_call"}:
             key = payload.get("call_id") or payload.get("id")
             if key:

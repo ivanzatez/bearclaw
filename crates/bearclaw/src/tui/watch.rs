@@ -1719,6 +1719,16 @@ fn term_input(t: &mut Term, ev: &Event, area: Rect, hits: &[(Tab, u16, u16)]) ->
             }) {
                 return TermInput::Step(next);
             }
+            // The shared editor uses LF as a distinct newline. Through tmux this
+            // also avoids racing an ESC prefix against the next typed character.
+            if t.session.starts_with("bc-chat-")
+                && k.code == KeyCode::Enter
+                && k.modifiers
+                    .intersects(KeyModifiers::SHIFT | KeyModifiers::ALT)
+            {
+                t.embed.write(b"\n");
+                return TermInput::None;
+            }
             if let Some(bytes) = term_keys::encode(*k) {
                 t.embed.write(&bytes);
             }
@@ -1744,6 +1754,17 @@ fn term_input(t: &mut Term, ev: &Event, area: Rect, hits: &[(Tab, u16, u16)]) ->
             // A left press on the header or tab bar still leaves / switches; inside the
             // screen it begins a selection (a double-click grabs the word).
             MouseEventKind::Down(MouseButton::Left) => {
+                // Shared chat draws its PR action flush to the right of its first line,
+                // leaving a one-cell margin. Other clicks retain terminal text selection.
+                if t.session.starts_with("bc-chat-")
+                    && area.width >= 46
+                    && m.row == area.y
+                    && (area.right().saturating_sub(18)..area.right().saturating_sub(1))
+                        .contains(&m.column)
+                {
+                    t.embed.write(b"\x10");
+                    return TermInput::None;
+                }
                 match term_click(*m, area, hits) {
                     TermClick::Leave => return TermInput::Leave,
                     TermClick::Switch(to) => return TermInput::Switch(to),

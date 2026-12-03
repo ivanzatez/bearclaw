@@ -53,6 +53,10 @@ pub fn run(target: Option<&str>, resume: Option<&str>, pick: bool) -> Result<i32
                 "\n",
                 include_str!("../core/chat/presentation.py"),
                 "\n",
+                include_str!("../core/chat/transport.py"),
+                "\n",
+                include_str!("../core/chat/reviews.py"),
+                "\n",
                 include_str!("../core/chat/terminal.py")
             ),
             &config.to_string(),
