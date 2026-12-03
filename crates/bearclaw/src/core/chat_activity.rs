@@ -5,12 +5,12 @@ use std::collections::{HashMap, HashSet};
 use std::fs::{File, TryLockError};
 use std::path::{Path, PathBuf};
 
-fn activity_dir() -> PathBuf {
+pub fn chat_dir() -> PathBuf {
     std::env::var_os("XDG_STATE_HOME")
         .filter(|s| !s.is_empty())
         .map(PathBuf::from)
         .unwrap_or_else(|| tools::home_dir().unwrap_or_default().join(".local/state"))
-        .join("bearclaw/chats/activity")
+        .join("bearclaw/chats")
 }
 
 fn safe_id(id: &str) -> bool {
@@ -64,7 +64,7 @@ pub fn stamp(rows: &mut [discovery::Session]) {
     } else {
         HashMap::new()
     };
-    let dir = activity_dir();
+    let dir = chat_dir().join("activity");
     for row in rows {
         if row.waiting_for.is_none()
             && row.status != "waiting"

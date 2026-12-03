@@ -38,7 +38,7 @@ pub fn run(target: Option<&str>, resume: Option<&str>, pick: bool) -> Result<i32
     } else {
         json!({"cwd":std::env::current_dir()?})
     };
-    let config = json!({"source":source, "pick":pick,
+    let config = json!({"source":source, "pick":pick, "binary":std::env::current_exe()?,
         "harnesses":[harness::info(Harness::Claude,true), harness::info(Harness::Codex,true)]});
     let status = Command::new("python3")
         .args([
@@ -48,6 +48,8 @@ pub fn run(target: Option<&str>, resume: Option<&str>, pick: bool) -> Result<i32
                 include_str!("../core/chat/import_history.py"),
                 "\n",
                 include_str!("../core/chat/chat.py"),
+                "\n",
+                include_str!("../core/chat/conversations.py"),
                 "\n",
                 include_str!("../core/chat/presentation.py"),
                 "\n",

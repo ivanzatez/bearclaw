@@ -14,6 +14,7 @@ from pathlib import Path
 
 class Chat:
     def __init__(self, config):
+        self.config = config
         source = config["source"]
         if not source.get("cwd") and not source.get("saved"):
             raise ValueError("The session working directory is unavailable.")
@@ -35,7 +36,17 @@ class Chat:
             / "chats"
         )
         root.mkdir(mode=0o700, parents=True, exist_ok=True)
-        self.path = root / (hashlib.sha256(key.encode()).hexdigest() + ".sqlite3")
+        digest = source.get("journal") or hashlib.sha256(key.encode()).hexdigest()
+        if (
+            source.get("saved")
+            and len(key) == 64
+            and all(c in "0123456789abcdef" for c in key)
+            and (root / (key + ".sqlite3")).is_file()
+        ):
+            digest = key
+        if len(digest) != 64 or any(c not in "0123456789abcdef" for c in digest):
+            raise ValueError("Invalid conversation key.")
+        self.path = root / (digest + ".sqlite3")
         if source.get("saved") and not self.path.is_file():
             raise ValueError("No saved shared chat with that ID.")
 
@@ -90,6 +101,15 @@ class Chat:
         self.turn_lock = None
         self.activity_path = None
         sid = source.get("id") or ""
+        if sid and sid != digest:
+            with self.db:
+                self.db.execute(
+                    "INSERT OR IGNORE INTO settings VALUES ('source_id',?)", (sid,)
+                )
+        stored = self.db.execute(
+            "SELECT value FROM settings WHERE key='source_id'"
+        ).fetchone()
+        sid = stored[0] if stored else ""
         if (
             0 < len(sid) <= 128
             and sid.isascii()
@@ -99,6 +119,12 @@ class Chat:
             activity.mkdir(mode=0o700, exist_ok=True)
             self.activity_path = activity / sid
         self.proc = None
+
+    def close(self):
+        if self.turn_lock:
+            self.turn_lock.close()
+        self.db.close()
+        self.lock.close()
 
     def choose(self, agent, model):
         self.db.execute(
@@ -164,6 +190,7 @@ class Chat:
         if agent == "codex":
             args += ["-"]
         env = os.environ.copy()
+        env.pop("BEARCLAW_CHAT_DASHBOARD", None)
         env.pop("CLAUDECODE", None)
         env.pop("CLAUDE_CODE_ENTRYPOINT", None)
         with tempfile.TemporaryFile() as prompt:

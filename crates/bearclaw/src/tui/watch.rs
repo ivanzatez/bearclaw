@@ -907,6 +907,7 @@ fn run_tui(o: WatchOpts) -> Result<()> {
     let mut log: Vec<Ev> = Vec::new();
     let mut rows: Vec<Session> = Vec::new();
     let mut last_poll: Option<Instant> = None;
+    let mut last_chat_check = Instant::now();
     // Track selection by session key, not index, so it stays put as rows re-sort.
     let mut selected: Option<String> = None;
     // Some(..) while typing a new name for a pinned session.
@@ -1012,6 +1013,21 @@ fn run_tui(o: WatchOpts) -> Result<()> {
             }
         }
         dash.naming = naming.progress();
+        if tabs.active == Tab::Sessions && last_chat_check.elapsed() >= Duration::from_millis(200) {
+            last_chat_check = Instant::now();
+            if let Some(choice) = dash.term.as_ref().and_then(|t| chat_selection(&t.session)) {
+                let owner = choice.id.as_deref().unwrap_or(&choice.journal);
+                match start_chat_terminal(owner, Some(&choice.journal), false) {
+                    Ok(target) => {
+                        open_tmux(&target, choice.id, &mut dash, &mut log);
+                    }
+                    Err(error) => {
+                        dash.term = None;
+                        log.insert(0, Ev::now("✕", error));
+                    }
+                }
+            }
+        }
 
         if last_poll.map(|t| t.elapsed() >= interval).unwrap_or(true) {
             // A switch made in the CLI or web UI replaces the session under this attachment.
@@ -1827,6 +1843,15 @@ fn shared_chat_target(
     if !current.status.success() || pane != Some(String::from_utf8_lossy(&current.stdout).trim()) {
         return Err("The active pane changed. Open the source session again.".into());
     }
+    start_chat_terminal(sid, None, picker)
+}
+
+fn start_chat_terminal(
+    sid: &str,
+    journal: Option<&str>,
+    picker: bool,
+) -> std::result::Result<String, String> {
+    use crate::core::tools::tmux_cmd;
     let name = format!("bc-chat-{sid}");
     let target = format!("={name}");
     if !tmux_cmd()
@@ -1837,9 +1862,21 @@ fn shared_chat_target(
         let exe = std::env::current_exe().map_err(|e| e.to_string())?;
         let mut command = tmux_cmd();
         command
-            .args(["new-session", "-d", "-s", &name])
+            .args([
+                "new-session",
+                "-d",
+                "-s",
+                &name,
+                "-e",
+                &format!("BEARCLAW_CHAT_DASHBOARD={sid}"),
+            ])
             .arg(exe)
-            .args(["--local", "chat", sid]);
+            .args(["--local", "chat"]);
+        if let Some(key) = journal {
+            command.args(["--resume", key]);
+        } else {
+            command.arg(sid);
+        }
         if picker {
             command.arg("--model-picker");
         }
@@ -1849,6 +1886,34 @@ fn shared_chat_target(
         }
     }
     Ok(name)
+}
+
+#[derive(Deserialize)]
+struct ChatSelection {
+    journal: String,
+    id: Option<String>,
+}
+
+fn chat_selection(session: &str) -> Option<ChatSelection> {
+    let owner = session.strip_prefix("bc-chat-")?;
+    let valid_id = |id: &str| {
+        !id.is_empty()
+            && id.len() <= 128
+            && id.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'-')
+    };
+    if !valid_id(owner) {
+        return None;
+    }
+    let path = crate::core::chat_activity::chat_dir()
+        .join("navigation")
+        .join(owner);
+    let bytes = std::fs::read(&path).ok()?;
+    std::fs::remove_file(path).ok()?;
+    let selected: ChatSelection = serde_json::from_slice(&bytes).ok()?;
+    (selected.journal.len() == 64
+        && selected.journal.bytes().all(|c| c.is_ascii_hexdigit())
+        && selected.id.as_deref().is_none_or(valid_id))
+    .then_some(selected)
 }
 
 fn open_session(r: &Session, dash: &mut Dash, log: &mut Vec<Ev>, native: bool) {
@@ -1872,7 +1937,7 @@ fn open_session(r: &Session, dash: &mut Dash, log: &mut Vec<Ev>, native: bool) {
                 if open_tmux(&name, Some(id.clone()), dash, log) {
                     return;
                 }
-            } else if r.status == "idle"
+            } else if matches!(r.status.as_str(), "idle" | "shell")
                 && let Ok(chat) = shared_chat_target(id, &ts, r.handle.as_deref(), false)
                 && open_tmux(&chat, Some(id.clone()), dash, log)
             {

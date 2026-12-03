@@ -3,13 +3,14 @@
 import json
 import os
 from pathlib import Path
+import sqlite3
 import tempfile
 import unittest
 from unittest.mock import patch
 
 chat_dir = Path(__file__).resolve().parents[1] / "src/core/chat"
 module = {"__name__": "shared_chat"}
-for name in ["import_history.py", "chat.py"]:
+for name in ["import_history.py", "chat.py", "conversations.py"]:
     script = chat_dir / name
     exec(compile(script.read_text(), str(script), "exec"), module)
 Chat = module["Chat"]
@@ -88,6 +89,78 @@ class SharedChatTest(unittest.TestCase):
         finally:
             reopened.db.close()
             reopened.lock.close()
+
+    def test_resume_catalog_unifies_project_history_and_existing_journals(self):
+        codex = self.root / "codex"
+        claude = self.root / "claude"
+        codex.mkdir()
+        folder = (
+            claude
+            / "projects"
+            / str(self.root.resolve()).replace("/", "-").replace(".", "-")
+        )
+        folder.mkdir(parents=True)
+        with patch.dict(
+            os.environ, CODEX_HOME=str(codex), CLAUDE_CONFIG_DIR=str(claude)
+        ):
+            (folder / "cc-session.jsonl").write_text(
+                json.dumps(
+                    {
+                        "type": "user",
+                        "uuid": "one",
+                        "cwd": str(self.root.resolve()),
+                        "message": {"content": "Claude history"},
+                    }
+                )
+                + "\n"
+            )
+            rollout = self.root / "source"
+            rollout.write_text(
+                json.dumps(
+                    {
+                        "type": "response_item",
+                        "payload": {
+                            "type": "message",
+                            "role": "user",
+                            "content": [
+                                {"type": "input_text", "text": "Codex history"}
+                            ],
+                        },
+                    }
+                )
+                + "\n"
+            )
+            with sqlite3.connect(codex / "state_5.sqlite") as db:
+                db.execute(
+                    "CREATE TABLE threads(id,title,rollout_path,updated_at,source,cwd,archived)"
+                )
+                for session, cwd in [
+                    ("test", str(self.root.resolve())),
+                    ("other", "/another/project"),
+                ]:
+                    db.execute(
+                        "INSERT INTO threads VALUES(?,?,?,123,'cli',?,0)",
+                        (session, "Codex history", str(rollout), cwd),
+                    )
+            chat = Chat(self.config)
+            try:
+                rows = module["conversations"](chat)
+                self.assertEqual(len(rows), 2)
+                saved = next(source for _, _, source in rows if source["id"] == "test")
+                self.assertTrue(saved["saved"])
+                self.assertEqual(saved["journal"], chat.path.stem)
+                chat.choose("claude", "opus")
+            finally:
+                chat.close()
+            reopened = Chat(
+                {**self.config, "source": {"saved": True, "id": saved["journal"]}}
+            )
+            try:
+                self.assertEqual(reopened.agent, "claude")
+                self.assertEqual(reopened.activity_path.name, "test")
+                self.assertIn("Codex history", reopened.prompt("continue"))
+            finally:
+                reopened.close()
 
     def test_private_reasoning_and_abandoned_claude_branch(self):
         rows = [

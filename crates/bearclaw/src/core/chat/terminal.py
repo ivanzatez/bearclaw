@@ -37,6 +37,8 @@ class Terminal:
         self.pos = self.scroll = 0
         self.expand_tools = False
         self.pick = None
+        self.picker_kind = "model"
+        self.notice = ""
         self.styles = palette()
         self.names = {(a, m): name for a, m, name in chat.models}
         self.history_key = None
@@ -51,6 +53,8 @@ class Terminal:
             self.open_picker()
 
     def open_picker(self):
+        self.picker_kind = "model"
+        self.picker_rows = self.chat.models
         self.query = ""
         self.pick = next(
             (
@@ -61,17 +65,68 @@ class Terminal:
             0,
         )
 
+    def open_history(self, query):
+        rows = conversations(self.chat)
+        self.sources = {key: source for key, _, source in rows}
+        self.picker_rows = [
+            (source["agent"], key, title) for key, title, source in rows
+        ]
+        self.picker_kind = "history"
+        self.query = query
+        self.pick = 0
+
+    def resume(self, key):
+        current = self.chat
+        if key == current.path.stem:
+            return
+        source = self.sources[key]
+        owner = os.environ.get("BEARCLAW_CHAT_DASHBOARD", "")
+        if not source.get("saved"):
+            proc = subprocess.run(
+                [current.config["binary"], "--local", "list", "--json"],
+                capture_output=True,
+                check=True,
+            )
+            for row in json.loads(proc.stdout):
+                if row.get("session_id") == source["id"] and row.get("status") in (
+                    "busy",
+                    "waiting",
+                ):
+                    raise ValueError(
+                        "Finish the native turn before importing this conversation."
+                    )
+        config = {**current.config, "source": source}
+        if owner and re.fullmatch(r"[a-zA-Z0-9-]{1,128}", owner):
+            # Let the dashboard attach the existing destination, including a chat
+            # already busy in another pane. Keep both terminals' identities intact.
+            if not source.get("saved"):
+                Chat(config).close()
+            folder = current.path.parent / "navigation"
+            folder.mkdir(mode=0o700, exist_ok=True)
+            with tempfile.NamedTemporaryFile(mode="w", dir=folder, delete=False) as f:
+                json.dump({"journal": key, "id": source.get("id")}, f)
+            os.replace(f.name, folder / owner)
+            return
+        # Acquire the destination before releasing the current conversation.
+        other = Chat(config)
+        other.child_umask = current.child_umask
+        self.chat = other
+        current.close()
+        self.scroll = 0
+        self.history_key = None
+
     def matches(self):
         terms = self.query.lower().split()
         return [
             model
-            for model in self.chat.models
+            for model in self.picker_rows
             if all(t in " ".join(model).lower() for t in terms)
         ]
 
     def draw_picker(self, h, w):
         matches = self.matches()
-        width = min(58, w - 2)
+        history = self.picker_kind == "history"
+        width = min(94 if history else 58, w - 2)
         visible = max(1, min(len(matches), h - 8))
         height = visible + 6
         top, left = max(0, (h - height) // 2), max(0, (w - width) // 2)
@@ -85,12 +140,21 @@ class Terminal:
         # Curses may report ERR after drawing the bottom-right cell. put() clips it.
         put(panel, height - 1, 0, "╰" + "─" * (width - 2), style["muted"])
         panel.insstr(height - 1, width - 1, "╯", style["muted"])
-        put(panel, 0, 3, " Select model ", curses.A_BOLD)
+        put(
+            panel,
+            0,
+            3,
+            " Resume conversation " if history else " Select model ",
+            curses.A_BOLD,
+        )
         put(
             panel,
             1,
             2,
-            "⌕  " + (self.query or "Filter models…"),
+            "⌕  "
+            + (
+                self.query or ("Search conversations…" if history else "Filter models…")
+            ),
             0 if self.query else style["muted"],
             width - 4,
         )
@@ -98,7 +162,11 @@ class Terminal:
         first = max(0, min(self.pick - visible // 2, len(matches) - visible))
         for y, (agent, model, name) in enumerate(matches[first : first + visible], 3):
             selected = first + y - 3 == self.pick
-            current = (agent, model) == (self.chat.agent, self.chat.model)
+            current = (
+                model == self.chat.path.stem
+                if history
+                else (agent, model) == (self.chat.agent, self.chat.model)
+            )
             line = f"{'›' if selected else ' '} {agent.title():7} {name}"
             if selected:
                 put(panel, y, 1, " " * (width - 2), style["selected"])
@@ -119,7 +187,14 @@ class Terminal:
                     style["selected"] if selected else style[agent],
                 )
         if not matches:
-            put(panel, 3, 3, "No matching models", style["muted"], width - 6)
+            put(
+                panel,
+                3,
+                3,
+                "No matching conversations" if history else "No matching models",
+                style["muted"],
+                width - 6,
+            )
         put(
             panel,
             height - 2,
@@ -174,7 +249,7 @@ class Terminal:
             win.refresh()
             return
         styles = self.styles
-        width = min(w - 2, 102)
+        width = w - 2
         x = (w - width) // 2
         path = str(chat.cwd)
         if path.startswith(str(Path.home()) + "/"):
@@ -227,7 +302,7 @@ class Terminal:
             hints = "Enter send  ·  Ctrl+G model"
         if width >= 68:
             hints += "  ·  PgUp/PgDn history  ·  Ctrl+T tools"
-        put(win, h - 1, x + 1, hints, styles["muted"], width - 2)
+        put(win, h - 1, x + 1, self.notice or hints, styles["muted"], width - 2)
         if self.pick is not None:
             for y in range(h):
                 win.chgat(y, 0, -1, styles["muted"])
@@ -246,7 +321,10 @@ class Terminal:
             return
         self.edit = ""
         self.pos = 0
-        if message == "/model":
+        command, _, query = message.partition(" ")
+        if command in ("/resume", "/continue"):
+            self.open_history(query.strip())
+        elif message == "/model":
             self.open_picker()
         elif message == "/quit":
             raise EOFError
@@ -288,6 +366,7 @@ class Terminal:
         return dirty
 
     def key(self, k):
+        self.notice = ""
         if self.pick is not None:
             matches = self.matches()
             if k == curses.KEY_UP and matches:
@@ -295,7 +374,18 @@ class Terminal:
             elif k == curses.KEY_DOWN and matches:
                 self.pick = (self.pick + 1) % len(matches)
             elif k in ("\r", "\n", curses.KEY_ENTER) and matches:
-                self.chat.choose(*matches[self.pick][:2])
+                try:
+                    if self.picker_kind == "history":
+                        self.resume(matches[self.pick][1])
+                    else:
+                        self.chat.choose(*matches[self.pick][:2])
+                except (
+                    ValueError,
+                    OSError,
+                    sqlite3.Error,
+                    subprocess.SubprocessError,
+                ) as error:
+                    self.notice = str(error)
                 self.pick = None
             elif k in ("\x1b", "\x07"):
                 self.pick = None
@@ -388,13 +478,15 @@ def main():
     config = json.loads(sys.argv[1])
     chat = Chat(config)
     chat.child_umask = previous_umask
-    try:
-        curses.wrapper(lambda win: Terminal(win, chat, config["pick"]).run())
-    finally:
-        if chat.turn_lock:
-            chat.turn_lock.close()
-        chat.db.close()
-        chat.lock.close()
+
+    def run(win):
+        ui = Terminal(win, chat, config["pick"])
+        try:
+            ui.run()
+        finally:
+            ui.chat.close()
+
+    curses.wrapper(run)
 
 
 if __name__ == "__main__":
