@@ -192,7 +192,7 @@ class Terminal:
         if active != self.active_reviews:
             self.active_reviews = active
             dirty = True
-        if not self.busy and self.pick is None and self.detail is None:
+        if not self.busy and self.pick is None and self.detail is None and not self.chat.queued_count():
             row = self.chat.db.execute(
                 "SELECT key,value FROM settings WHERE key LIKE 'review-report-%' AND value!='[]' ORDER BY rowid LIMIT 1"
             ).fetchone()
@@ -502,7 +502,7 @@ class Terminal:
         n = min(len(draft), max(1, min(5, h // 4)))
         first = max(0, min(row - n + 1, len(draft) - n))
         frame = h - n - 3
-        body = max(1, frame - 2)
+        body = max(1, frame - 2 - int(self.busy))
         for y, (tone, bold, line) in enumerate(self.history(width, body), 2):
             render_message_line(win, y, x, line, tone, bold, width, styles)
         agent, model = chat.agent, chat.model
@@ -511,13 +511,16 @@ class Terminal:
             title += " · " + self.names.get((agent, model), model)
         else:
             title += " · " + self.names.get((agent, ""), "Default")
+        queued = chat.queued_count()
+        if queued:
+            title = f"{queued} queued · " + title
         edge = styles[agent]
         put(win, frame, x, "╭" + "─" * (width - 2) + "╮", edge)
         put(win, frame, x + 3, " " + title + " ", edge | curses.A_BOLD, width - 6)
         for i in range(n):
             put(win, frame + i + 1, x, "│", edge)
             put(win, frame + i + 1, x + width - 1, "│", edge)
-            placeholder = "" if self.busy else "Write a message…"
+            placeholder = "Queue a message…" if self.busy else "Write a message…"
             put(
                 win,
                 frame + i + 1,
@@ -529,7 +532,9 @@ class Terminal:
         put(win, h - 2, x, "╰" + "─" * (width - 2) + "╯", edge)
         if self.busy:
             self.last_second = int(time.monotonic() - self.started_at)
-            hints = f"● Working  {self.last_second // 60}:{self.last_second % 60:02}  ·  Ctrl+C stop"
+            hints = f"● Working  {self.last_second // 60}:{self.last_second % 60:02}  ·  Enter queue  ·  Ctrl+C stop"
+        elif queued:
+            hints = "Enter to continue queue"
         else:
             hints = (
                 "Enter send  ·  ⇧Enter newline  ·  ^G model"
@@ -543,8 +548,8 @@ class Terminal:
         if self.busy and self.phase:
             render_message_line(
                 win,
-                frame + 1,
-                x + 2,
+                frame - 1,
+                x,
                 highlighted(self.phase),
                 "call",
                 False,
@@ -563,7 +568,7 @@ class Terminal:
         else:
             win.move(frame + 1 + row - first, x + 2 + col)
         try:
-            curses.curs_set(0 if self.pick is not None or self.busy else 1)
+            curses.curs_set(0 if self.pick is not None or self.approvals or self.detail else 1)
         except curses.error:
             pass
         win.refresh()
@@ -647,10 +652,17 @@ class Terminal:
     def submit(self):
         message = self.edit.strip()
         if not message:
+            if not self.busy:
+                self.start_next_queued()
+            return
+        command, _, query = message.partition(" ")
+        if self.busy and command in (
+            "/resume", "/continue", "/model", "/permissions", "/recover", "/quit", "/exit"
+        ):
+            self.notice = "Use this command after the current turn."
             return
         self.edit = ""
         self.pos = 0
-        command, _, query = message.partition(" ")
         if command in ("/resume", "/continue"):
             self.open_history(query.strip())
         elif command in ("/prs", "/review"):
@@ -738,15 +750,26 @@ class Terminal:
             self.open_picker()
         elif message in ("/exit", "/quit"):
             self.leave()
+        elif self.busy or self.chat.queued_count():
+            self.chat.enqueue(message)
+            if not self.busy:
+                self.start_next_queued()
         else:
             self.begin_turn(message, "user")
+
+    def start_next_queued(self):
+        row = self.chat.next_queued()
+        if row:
+            queued_id, message = row
+            if not self.begin_turn(message, "user", queued_id=queued_id):
+                self.notice = "Queue paused · Enter to retry"
 
     def begin_turn(self, message, role, **origin):
         try:
             self.chat.start(message, role, **origin)
         except (OSError, ValueError, KeyError) as exc:
             self.chat.append("error", str(exc))
-            if role == "user":
+            if role == "user" and "queued_id" not in origin:
                 self.edit, self.pos = message, len(message)
             return
         self.busy, self.completed, self.last_assistant = True, False, None
@@ -798,6 +821,10 @@ class Terminal:
                 self.chat.finish_turn(self.completed and code == 0)
                 if code or not self.completed:
                     self.notice = "Turn interrupted · /recover to inspect and resume"
+                    if self.chat.queued_count():
+                        self.notice = "Turn interrupted · queue paused · Enter to continue"
+                else:
+                    self.start_next_queued()
             elif kind == "final":
                 self.completed = True
                 if value and value != self.last_assistant:
@@ -930,12 +957,11 @@ class Terminal:
             self.expand_tools = not self.expand_tools
         elif k == "\x10":
             self.open_reviews()
-        elif self.busy:
-            if k == "\x03":
-                self.chat.stop()
-        elif k == "\x07":
+        elif self.busy and k == "\x03":
+            self.chat.stop()
+        elif k == "\x07" and not self.busy:
             self.open_picker()
-        elif k == "\x04" and not self.edit:
+        elif k == "\x04" and not self.edit and not self.busy:
             self.leave()
         elif k == "\n" and not self.pasting:
             self.insert_text("\n")

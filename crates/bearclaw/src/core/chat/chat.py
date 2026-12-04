@@ -67,6 +67,9 @@ class Chat:
         self.db.execute(
             "CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT)"
         )
+        self.db.execute(
+            "CREATE TABLE IF NOT EXISTS queued_messages (id INTEGER PRIMARY KEY, text TEXT NOT NULL)"
+        )
         selected = self.db.execute(
             "SELECT value FROM settings WHERE key='model'"
         ).fetchone()
@@ -357,7 +360,19 @@ class Chat:
             + ("\n".join(reversed(events)) or "(none recorded)")
         )
 
-    def start(self, message, role="user", review_key=None, recover_id=None):
+    def enqueue(self, message):
+        with self.db:
+            self.db.execute("INSERT INTO queued_messages(text) VALUES(?)", (message,))
+
+    def queued_count(self):
+        return self.db.execute("SELECT count(*) FROM queued_messages").fetchone()[0]
+
+    def next_queued(self):
+        return self.db.execute(
+            "SELECT id,text FROM queued_messages ORDER BY id LIMIT 1"
+        ).fetchone()
+
+    def start(self, message, role="user", review_key=None, recover_id=None, queued_id=None):
         agent = self.agent
         args, options = launch_options(
             agent, self.commands[agent], self.model, self.cwd, self.ask_permissions
@@ -418,6 +433,8 @@ class Chat:
                     "INSERT INTO turns(id,request,parent_id,state,phase) VALUES(?,?,?,'running','Starting')",
                     (mid, request, recover_id),
                 )
+                if queued_id is not None:
+                    self.db.execute("DELETE FROM queued_messages WHERE id=?", (queued_id,))
                 if review_key:
                     self.db.execute(
                         "UPDATE settings SET value='[]' WHERE key=?", (review_key,)

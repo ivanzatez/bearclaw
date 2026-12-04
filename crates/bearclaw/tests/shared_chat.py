@@ -370,6 +370,7 @@ class SharedChatTest(unittest.TestCase):
         self.addCleanup(chat.close)
         ui = module["Terminal"].__new__(module["Terminal"])
         ui.chat = chat
+        ui.busy = False
         owner = "new-1-ab"
         with patch.dict(os.environ, BEARCLAW_CHAT_DASHBOARD=owner):
             chat.dashboard_pane = "%1"
@@ -383,6 +384,58 @@ class SharedChatTest(unittest.TestCase):
             ui.edit = "/exit"
             with self.assertRaises(EOFError):
                 ui.submit()
+
+    def test_busy_followups_wait_for_exit_and_survive_interruption(self):
+        from unittest.mock import Mock
+
+        config = {**self.config, "source": {"cwd": str(self.root)}}
+        with patch.dict(module, palette=lambda: {}), patch("subprocess.Popen"), patch("threading.Thread.start"):
+            chat = Chat(config)
+            self.addCleanup(chat.close)
+            chat.child_umask = 0o077
+            ui = module["Terminal"](Mock(), chat, False)
+            ui.poll_reviews = lambda: False
+
+            def submit(text):
+                for char in text:
+                    ui.key(char)
+                ui.key("\r")
+
+            submit("first")
+            submit("second\nline")
+            submit("third")
+            ui.key("d")
+            self.assertEqual(chat.queued_count(), 2)
+            self.assertNotIn("third", chat.stream.prompt)
+            ui.inbox.put(("final", "first reply"))
+            ui.receive()
+            self.assertEqual(chat.queued_count(), 2)
+            ui.inbox.put(("exit", (0, "")))
+            ui.receive()
+            self.assertEqual(ui.edit, "d")
+            self.assertEqual(chat.queued_count(), 1)
+            self.assertIn("first reply", chat.stream.prompt)
+            self.assertTrue(chat.stream.prompt.endswith("second\nline"))
+            ui.inbox.put(("exit", (1, "interrupted")))
+            ui.receive()
+            self.assertFalse(ui.busy)
+
+            chat.close()
+            chat = Chat(config)
+            self.addCleanup(chat.close)
+            chat.child_umask = 0o077
+            ui = module["Terminal"](Mock(), chat, False)
+            with patch("subprocess.Popen", side_effect=OSError("cannot launch agent")):
+                ui.key("\r")
+            self.assertFalse(ui.busy)
+            self.assertEqual(chat.queued_count(), 1)
+            ui.key("\r")
+            self.assertTrue(ui.busy)
+            self.assertEqual(chat.queued_count(), 0)
+            self.assertEqual(
+                chat.db.execute("SELECT text FROM messages WHERE role='user' ORDER BY id").fetchall(),
+                [("first",), ("second\nline",), ("third",)],
+            )
 
     def test_multiline_draft_preserves_cursor_and_requires_enter_to_send(self):
         from unittest.mock import Mock
