@@ -168,10 +168,29 @@ class SharedChatTest(unittest.TestCase):
                         "INSERT INTO threads VALUES(?,?,?,123,'cli',?,0)",
                         (session, "Codex history", str(rollout), cwd),
                     )
+            for name in ("bc-native", "bc-before-clear"):
+                (folder / (name + ".jsonl")).write_text(
+                    json.dumps(
+                        {
+                            "type": "user",
+                            "uuid": "two",
+                            "cwd": str(self.root.resolve()),
+                            "message": {"content": "A shared chat turn"},
+                        }
+                    )
+                    + "\n"
+                )
             chat = Chat(self.config)
             try:
+                chat.turn_id, chat.turn_agent, chat.turn_start = 1, "claude", 0
+                chat.remember_native("bc-before-clear")
+                chat.turn_id = None
+                chat.save_native({"claude": {"id": "bc-native", "start": 0, "seen": 0}})
                 rows = module["conversations"](chat)
                 self.assertEqual(len(rows), 2)
+                ids = [source["id"] for _, _, source in rows]
+                self.assertNotIn("bc-native", ids)
+                self.assertNotIn("bc-before-clear", ids)
                 saved = next(source for _, _, source in rows if source["id"] == "test")
                 self.assertTrue(saved["saved"])
                 self.assertEqual(saved["journal"], chat.path.stem)
@@ -574,6 +593,65 @@ class SharedChatTest(unittest.TestCase):
         ui.key("\r")
         ui.submit.assert_called_once()
 
+    def test_mouse_wheel_scrolls_and_mouse_reports_are_never_typed(self):
+        from unittest.mock import Mock
+
+        ui = module["Terminal"].__new__(module["Terminal"])
+        ui.win = Mock()
+        ui.win.getmaxyx.return_value = (30, 100)
+        ui.pick = ui.anchor = ui.detail = None
+        ui.approvals = []
+        ui.busy = ui.pasting = False
+        ui.edit, ui.pos, ui.scroll = "", 0, 0
+        ui.notice = "Context compacted"
+
+        def report(seq):
+            ui.win.get_wch.side_effect = list(seq)
+            ui.key("\x1b")
+
+        report("[<64;12;7M")
+        report("[<64;12;7M")
+        self.assertEqual(ui.scroll, 6)
+        report("[<65;12;7M")
+        self.assertEqual(ui.scroll, 3)
+        report("[<65;12;7M")
+        report("[<65;12;7M")
+        self.assertEqual(ui.scroll, 0)
+        report("[<0;12;7M")
+        report("[<0;12;7m")
+        self.assertEqual((ui.edit, ui.notice), ("", "Context compacted"))
+
+        ui.detail, ui.detail_offset = ("Status", "body", None), 0
+        report("[<65;12;7M")
+        self.assertEqual(ui.detail_offset, 3)
+        report("[<64;12;7M")
+        self.assertEqual((ui.detail, ui.detail_offset), (("Status", "body", None), 0))
+
+    def test_pending_approval_says_the_turn_waits_for_the_user(self):
+        import curses
+        import time
+
+        ui = module["Terminal"].__new__(module["Terminal"])
+        ui.styles = {"flag": 1, "muted": 2}
+        ui.busy, ui.started_at, ui.anchor, ui.approvals = True, time.monotonic(), None, []
+        text, style = ui.footer(100, False, 0)
+        self.assertIn("Working", text)
+        self.assertEqual(style, 2)
+
+        params = {"tool_name": "Bash", "decision_reason": "Dangerous rm operation"}
+        ui.approvals = [("r1", "tool", params)]
+        text, style = ui.footer(100, False, 0)
+        self.assertIn("Waiting for your approval", text)
+        self.assertIn("y/Enter allow", text)
+        self.assertIn("n/Esc deny", text)
+        self.assertNotIn("Working", text)
+        self.assertEqual(style, 1 | curses.A_BOLD)
+
+        reason = module["approval_reason"]
+        self.assertEqual(reason(params), "Dangerous rm operation")
+        self.assertEqual(reason({"reason": "needs network"}), "needs network")
+        self.assertEqual(reason({"tool_name": "Edit"}), "")
+
     def test_private_reasoning_and_abandoned_claude_branch(self):
         rows = [
             {"type": "user", "uuid": "one", "message": {"content": "original"}},
@@ -601,6 +679,223 @@ class SharedChatTest(unittest.TestCase):
             list(module["import_history"](path, "claude")),
             [("user", "original"), ("claude", "visible")],
         )
+
+
+    def native_chat_ui(self, popen):
+        from unittest.mock import Mock
+
+        chat = Chat({**self.config, "source": {"cwd": str(self.root), "agent": "claude"}})
+        self.addCleanup(chat.close)
+        chat.child_umask = 0o077
+        ui = module["Terminal"](Mock(), chat, False)
+        ui.poll_reviews = lambda: False
+
+        def turn(text, *events):
+            ui.edit = text
+            ui.submit()
+            stream = chat.stream
+            for event in events:
+                ui.inbox.put(event)
+            ui.inbox.put(("exit", (0, "")))
+            ui.receive()
+            self.assertFalse(ui.busy)
+            return popen.call_args.args[0], stream
+
+        return chat, ui, turn
+
+    def test_turns_on_one_agent_continue_its_saved_session(self):
+        with patch.dict(
+            module, palette=lambda: {}, native_transcript=lambda agent, sid, cwd: True
+        ), patch("subprocess.Popen") as popen, patch("threading.Thread.start"):
+            chat, ui, turn = self.native_chat_ui(popen)
+
+            args, stream = turn("plant the pear", ("session", "s-1"), ("final", "planted"))
+            self.assertNotIn("--resume", args)
+            self.assertNotIn("--no-session-persistence", args)
+            self.assertTrue(stream.prompt.endswith("Current user message:\nplant the pear"))
+
+            self.assertIn("continues Claude's saved session `s-1`", ui.status())
+            args, stream = turn("water it", ("session", "s-1"), ("final", "watered"))
+            self.assertEqual(args[args.index("--resume") + 1], "s-1")
+            self.assertEqual(stream.prompt, "water it")
+
+            # A command run with ! between turns reaches the saved session with the message.
+            chat.append("shell", "$ ls\norchard.txt\n[exit 0]")
+            args, stream = turn("prune it", ("final", "pruned"))
+            self.assertEqual(args[args.index("--resume") + 1], "s-1")
+            self.assertIn("orchard.txt", stream.prompt)
+            self.assertNotIn("watered", stream.prompt)
+            self.assertTrue(stream.prompt.endswith("Current user message:\nprune it"))
+
+            # Codex has not seen this conversation: its session starts from the history.
+            chat.choose("codex", "")
+            self.assertIn("starts a new Codex session", ui.status())
+            args, stream = turn("now codex", ("session", "t-1"), ("final", "codex here"))
+            self.assertIsNone(stream.resume)
+            self.assertIs(stream.options["ephemeral"], False)
+            self.assertIn("plant the pear", stream.prompt)
+
+            args, stream = turn("codex again", ("session", "t-1"), ("final", "still codex"))
+            self.assertEqual(stream.resume, "t-1")
+            self.assertEqual(stream.prompt, "codex again")
+
+            # Back on Claude its session continues with what Codex did meanwhile.
+            chat.choose("claude", "opus")
+            args, stream = turn("back to claude", ("final", "hello again"))
+            self.assertEqual(args[args.index("--resume") + 1], "s-1")
+            self.assertEqual(args[args.index("--model") + 1], "opus")
+            self.assertIn("codex here", stream.prompt)
+            self.assertIn("still codex", stream.prompt)
+            self.assertNotIn("plant the pear", stream.prompt)
+
+            # An interrupted turn is named in the next one.
+            ui.edit = "slow work"
+            ui.submit()
+            ui.inbox.put(("exit", (143, "")))
+            ui.receive()
+            args, stream = turn("go on", ("final", "done"))
+            self.assertEqual(args[args.index("--resume") + 1], "s-1")
+            self.assertIn("interrupted", stream.prompt)
+
+            # A slash command stays a request to run the skill.
+            args, stream = turn("/simplify", ("final", "ok"))
+            self.assertIn("slash command", stream.prompt)
+            self.assertTrue(stream.prompt.endswith("Current user message:\n/simplify"))
+
+            # A cleared context starts new sessions.
+            ui.edit = "/clear"
+            ui.submit()
+            args, stream = turn("fresh topic", ("session", "s-2"), ("final", "ok"))
+            self.assertNotIn("--resume", args)
+            self.assertNotIn("plant the pear", stream.prompt)
+            args, stream = turn("more", ("final", "ok"))
+            self.assertEqual(args[args.index("--resume") + 1], "s-2")
+
+        # A session whose transcript is gone is not resumed.
+        with patch.dict(
+            module, palette=lambda: {}, native_transcript=lambda agent, sid, cwd: False
+        ), patch("subprocess.Popen") as popen, patch("threading.Thread.start"):
+            ui.edit = "after cleanup"
+            ui.submit()
+            self.assertNotIn("--resume", popen.call_args.args[0])
+
+    def test_a_lost_saved_session_restarts_the_turn_from_the_history(self):
+        with patch.dict(
+            module, palette=lambda: {}, native_transcript=lambda agent, sid, cwd: True
+        ), patch("subprocess.Popen") as popen, patch("threading.Thread.start"):
+            chat, ui, turn = self.native_chat_ui(popen)
+            turn("plant the pear", ("session", "s-1"), ("final", "planted"))
+
+            ui.edit = "water it"
+            ui.submit()
+            first = chat.stream
+            self.assertEqual(first.resume, "s-1")
+            first.resume_failed = True
+            ui.inbox.put(("exit", (1, "No conversation found with session ID: s-1")))
+            ui.receive()
+            self.assertTrue(ui.busy)
+            retry = chat.stream
+            self.assertIsNot(retry, first)
+            self.assertIsNone(retry.resume)
+            self.assertNotIn("--resume", popen.call_args.args[0])
+            self.assertIn("planted", retry.prompt)
+            self.assertTrue(retry.prompt.endswith("Current user message:\nwater it"))
+            self.assertEqual(retry.prompt.count("water it"), 1)
+            for event in [("session", "s-9"), ("final", "watered"), ("exit", (0, ""))]:
+                ui.inbox.put(event)
+            ui.receive()
+            self.assertFalse(ui.busy)
+            rows = chat.db.execute("SELECT role,text FROM messages").fetchall()
+            self.assertEqual(
+                [text for role, text in rows if role == "user"], ["plant the pear", "water it"]
+            )
+            self.assertEqual([text for role, text in rows if role == "error"], [])
+            self.assertEqual(
+                chat.db.execute("SELECT state FROM turns ORDER BY id").fetchall(),
+                [("done",), ("done",)],
+            )
+            args, stream = turn("prune it", ("final", "pruned"))
+            self.assertEqual(args[args.index("--resume") + 1], "s-9")
+
+    def test_stream_reports_its_saved_session_and_a_lost_one(self):
+        from unittest.mock import Mock
+
+        TurnStream, launch = module["TurnStream"], module["launch_options"]
+        stream = TurnStream(Mock(), "claude", "hi", {}, native=True)
+        init = {"type": "system", "subtype": "init", "session_id": "s-1"}
+        self.assertEqual(list(stream.events(init)), [("session", "s-1")])
+        self.assertTrue(stream.established)
+        lost = TurnStream(Mock(), "claude", "hi", {}, resume="gone", native=True)
+        result = {"type": "result", "is_error": True, "errors": ["No conversation found"]}
+        self.assertEqual(list(lost.events(result)), [])
+        self.assertTrue(lost.resume_failed)
+        self.assertEqual(list(TurnStream(Mock(), "claude", "hi", {}).events(init)), [])
+
+        codex = TurnStream(Mock(), "codex", "hi", {"cwd": "/w", "ephemeral": False},
+                           resume="t-1", native=True)
+        list(codex.events({"id": 1, "result": {}}))
+        self.assertEqual(
+            json.loads(codex.proc.stdin.write.call_args.args[0]),
+            {"id": 2, "method": "thread/resume", "params": {"cwd": "/w", "threadId": "t-1"}},
+        )
+        gone = {"id": 2, "error": {"message": "no rollout found for thread id t-1"}}
+        self.assertEqual(list(codex.events(gone)), [])
+        self.assertTrue(codex.resume_failed)
+        fresh = TurnStream(Mock(), "codex", "hi", {"cwd": "/w", "ephemeral": False}, native=True)
+        list(fresh.events({"id": 1, "result": {}}))
+        self.assertEqual(
+            json.loads(fresh.proc.stdin.write.call_args.args[0])["method"], "thread/start"
+        )
+        started = {"id": 2, "result": {"thread": {"id": "t-2"}}}
+        self.assertEqual(list(fresh.events(started))[0], ("session", "t-2"))
+
+        args, _ = launch("claude", ["claude"], "", self.root, False)
+        self.assertIn("--no-session-persistence", args)
+        args, _ = launch("claude", ["claude"], "", self.root, False, native="")
+        self.assertNotIn("--no-session-persistence", args)
+        self.assertNotIn("--resume", args)
+        args, _ = launch("claude", ["claude"], "", self.root, False, native="s-1")
+        self.assertEqual(args[args.index("--resume") + 1], "s-1")
+        self.assertIs(launch("codex", ["codex"], "", self.root, False)[1]["ephemeral"], True)
+        self.assertIs(
+            launch("codex", ["codex"], "", self.root, False, native="")[1]["ephemeral"], False
+        )
+
+    def test_approval_answers_the_keys_people_expect(self):
+        from unittest.mock import Mock
+
+        ui = module["Terminal"].__new__(module["Terminal"])
+        ui.chat, ui.win, ui.notice, ui.approval_offset = Mock(), Mock(), "", 0
+        ui.escape = lambda: None
+        first, second = ("r1", "tool", {}), ("r2", "tool", {})
+        for key, allow in [
+            ("y", True), ("\r", True), ("1", True), ("\x19", True),
+            ("n", False), ("\x1b", False), ("\x0e", False),
+        ]:
+            ui.approvals, ui.approval_shown = [first, second], 0
+            ui.chat.stream.decide.reset_mock()
+            ui.key(key)
+            ui.chat.stream.decide.assert_called_once_with(first, allow)
+            self.assertEqual(ui.approvals, [second])
+            # A second press that arrives with the first does not answer the next request.
+            ui.key(key)
+            self.assertEqual(ui.approvals, [second])
+        ui.approvals, ui.approval_shown = [first], 0
+        for key in ("x", "\n", " "):
+            ui.key(key)
+        self.assertEqual(ui.approvals, [first])
+
+    def test_history_prompt_keeps_long_tool_output_short(self):
+        chat = Chat({**self.config, "source": {"cwd": str(self.root)}})
+        self.addCleanup(chat.close)
+        chat.append("user", "check the logs")
+        chat.append("tool", "HEAD " + "x" * 50000 + " TAIL")
+        chat.append("assistant", "logs look fine")
+        prompt = chat.prompt("next")
+        self.assertIn("HEAD", prompt)
+        self.assertIn("TAIL", prompt)
+        self.assertIn("logs look fine", prompt)
+        self.assertLess(len(prompt), 6000)
 
 
 if __name__ == "__main__":

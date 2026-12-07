@@ -133,6 +133,7 @@ class Chat:
         self.proc = None
         self.search_index = None
         self.turn_id = None
+        self.turn_native = None
         with self.db:
             self.db.execute(
                 "CREATE TABLE IF NOT EXISTS turns (id INTEGER PRIMARY KEY, request TEXT, "
@@ -293,7 +294,10 @@ class Chat:
             (before, after, *words, limit),
         ).fetchall()
 
-    def prompt(self, message):
+    def prompt(self, message, before=None):
+        """The whole conversation for an agent session that has not seen it: recent messages,
+        then shared notes and recalled excerpts once it no longer fits. Rows from `before` on
+        are left out."""
         rows = []
         remaining = 96000
         earlier = []
@@ -301,9 +305,11 @@ class Chat:
         start, summary = self.context_start()
         shell = False
         for mid, role, value in self.db.execute(
-            "SELECT id,role,text FROM messages WHERE id > ? ORDER BY id DESC", (start,)
+            "SELECT id,role,text FROM messages WHERE id > ? AND id < ? ORDER BY id DESC",
+            (start, before or (1 << 63) - 1),
         ):
             shell = shell or role == "shell"
+            value = clip_output(role, value)
             line = dump([role, value])
             if len(line) > remaining:
                 if remaining > 256:
@@ -362,16 +368,124 @@ class Chat:
                 else ""
             )
             + "\n".join(reversed(rows))
-            + (
-                "\n\nThe user typed a slash command. Run it the way your CLI would: invoke the "
-                "skill or custom command of that name, or say that none is available."
-                if re.match(r"/[\w:.-]+(\s|$)", message)
-                and not Path(message.split(maxsplit=1)[0]).exists()
-                else ""
-            )
+            + "".join("\n\n" + note for note in [slash_note(message)] if note)
             + "\n\nCurrent user message:\n"
             + message
         )
+
+    def followup(self, message, record):
+        """The message for a saved session that continues: what joined the conversation since
+        its last turn (shell commands, the other agent's turns, …), then the message."""
+        rows = self.db.execute(
+            "SELECT role,text FROM messages WHERE id > ? ORDER BY id", (record["seen"],)
+        ).fetchall()
+        lines, budget = [], 40000
+        for role, value in reversed(rows):
+            line = dump([role, clip_output(role, value)])
+            if len(line) > budget:
+                break
+            lines.append(line)
+            budget -= len(line) + 1
+        parts = []
+        if record.get("interrupted"):
+            parts.append(
+                "Your previous turn in this conversation was interrupted before it finished; "
+                "its request and what was recorded of it are in the messages below."
+            )
+        if lines:
+            omitted = len(rows) - len(lines)
+            parts.append(
+                "Messages added to this Bearclaw conversation since your last turn, as JSON "
+                "lines (role, text)"
+                + (
+                    '; rows with role "shell" are commands the user ran in a terminal with ! '
+                    "and their output"
+                    if any(role == "shell" for role, _ in rows)
+                    else ""
+                )
+                + ":\n"
+                + (
+                    f"[{omitted} earlier rows left out; the full text is in the SQLite file "
+                    f"{self.path} (messages table: id, role, text)]\n"
+                    if omitted
+                    else ""
+                )
+                + "\n".join(reversed(lines))
+            )
+        note = slash_note(message)
+        if note:
+            parts.append(note)
+        if not parts:
+            return message
+        return "\n\n".join(parts) + "\n\nCurrent user message:\n" + message
+
+    def native_sessions(self):
+        """Each agent's saved CLI session for this conversation: {agent: {"id", "start" (the
+        context it belongs to), "seen" (the last message it knows), "interrupted"}}."""
+        row = self.db.execute(
+            "SELECT value FROM settings WHERE key='native_v1'"
+        ).fetchone()
+        try:
+            sessions = json.loads(row[0]) if row else {}
+        except ValueError:
+            sessions = {}
+        return sessions if isinstance(sessions, dict) else {}
+
+    def save_native(self, sessions):
+        with self.db:
+            self.db.execute(
+                "INSERT OR REPLACE INTO settings VALUES('native_v1',?)", (dump(sessions),)
+            )
+
+    def resumable(self):
+        """The current agent's saved session for this context, if its CLI still has it."""
+        record = self.native_sessions().get(self.agent)
+        if (
+            isinstance(record, dict)
+            and record.get("start") == self.context_start()[0]
+            and isinstance(record.get("seen"), int)
+            and isinstance(record.get("id"), str)
+            and native_transcript(self.agent, record["id"], self.cwd)
+        ):
+            return record
+        return None
+
+    def remember_native(self, sid):
+        """The running turn's CLI saved this conversation as `sid`."""
+        if not self.turn_id or sid == self.turn_native:
+            return
+        sessions = self.native_sessions()
+        sessions[self.turn_agent] = {
+            "id": sid,
+            "start": self.turn_start,
+            "seen": self.turn_id - 1,
+        }
+        self.save_native(sessions)
+        self.turn_native = sid
+        # Every session the chat ran in, so /resume never lists one as a conversation of its own.
+        row = self.db.execute(
+            "SELECT value FROM settings WHERE key='native_owned'"
+        ).fetchone()
+        try:
+            owned = json.loads(row[0]) if row else []
+        except ValueError:
+            owned = []
+        if sid not in owned:
+            with self.db:
+                self.db.execute(
+                    "INSERT OR REPLACE INTO settings VALUES('native_owned',?)",
+                    (dump([*owned, sid]),),
+                )
+
+    def restart_fresh(self):
+        """The running turn's saved session could not be loaded: forget it and run the turn
+        again in a new session that gets the conversation's history."""
+        sessions = self.native_sessions()
+        if sessions.get(self.turn_agent, {}).get("id") == self.turn_native:
+            sessions.pop(self.turn_agent)
+            self.save_native(sessions)
+        self.turn_native = None
+        self.launch(self.prompt(self.turn_message, before=self.turn_id), "")
 
     def interrupted(self):
         return self.db.execute(
@@ -424,39 +538,9 @@ class Chat:
     def start(
         self, message, role="user", review_key=None, recover_id=None, queued_id=None, label=None
     ):
-        agent = self.agent
-        args, options = launch_options(
-            agent, self.commands[agent], self.model, self.cwd, self.ask_permissions
-        )
-        prompt = self.prompt(message)
-        env = os.environ.copy()
-        for key in ("BEARCLAW_CHAT_DASHBOARD", "CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT"):
-            env.pop(key, None)
-        if self.config.get("operatorWorkspace"):
-            env["BEARCLAW_SHARED_PARENT"] = "claw"
-        else:
-            source = self.db.execute(
-                "SELECT value FROM settings WHERE key='source_id'"
-            ).fetchone()
-            env["BEARCLAW_SHARED_PARENT"] = source[0] if source else self.path.stem
-        with self.path.with_suffix(".turn").open("a") as guard:
-            try:
-                fcntl.flock(guard, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            except BlockingIOError:
-                raise ValueError(
-                    "The previous agent process is still running. Wait for it before continuing."
-                )
-            self.proc = subprocess.Popen(
-                args,
-                cwd=self.cwd,
-                env=env,
-                stdin=subprocess.PIPE,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE,
-                start_new_session=True,
-                umask=self.child_umask,
-                pass_fds=(guard.fileno(),),
-            )
+        record = self.resumable()
+        prompt = self.followup(message, record) if record else self.prompt(message)
+        self.launch(prompt, record["id"] if record else "")
         # No prompt reaches the provider until the UI starts the stream reader.
         try:
             with self.db:
@@ -491,8 +575,10 @@ class Chat:
                         "UPDATE settings SET value='[]' WHERE key=?", (review_key,)
                     )
             self.turn_id = mid
+            self.turn_message, self.turn_agent = message, self.agent
+            self.turn_start = self.context_start()[0]
+            self.turn_native = record["id"] if record else None
             self.publish_session()
-            self.stream = TurnStream(self.proc, agent, prompt, options)
             if self.activity_path:
                 self.turn_lock = self.activity_path.open("a")
                 fcntl.flock(self.turn_lock, fcntl.LOCK_EX)
@@ -500,6 +586,44 @@ class Chat:
         except Exception:
             self.stop()
             raise
+
+    def launch(self, prompt, native):
+        """Start the agent process for a turn: a new saved session, or `native` resumed."""
+        agent = self.agent
+        args, options = launch_options(
+            agent, self.commands[agent], self.model, self.cwd, self.ask_permissions, native
+        )
+        env = os.environ.copy()
+        for key in ("BEARCLAW_CHAT_DASHBOARD", "CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT"):
+            env.pop(key, None)
+        if self.config.get("operatorWorkspace"):
+            env["BEARCLAW_SHARED_PARENT"] = "claw"
+        else:
+            source = self.db.execute(
+                "SELECT value FROM settings WHERE key='source_id'"
+            ).fetchone()
+            env["BEARCLAW_SHARED_PARENT"] = source[0] if source else self.path.stem
+        with self.path.with_suffix(".turn").open("a") as guard:
+            try:
+                fcntl.flock(guard, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                raise ValueError(
+                    "The previous agent process is still running. Wait for it before continuing."
+                )
+            self.proc = subprocess.Popen(
+                args,
+                cwd=self.cwd,
+                env=env,
+                stdin=subprocess.PIPE,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                start_new_session=True,
+                umask=self.child_umask,
+                pass_fds=(guard.fileno(),),
+            )
+        self.stream = TurnStream(
+            self.proc, agent, prompt, options, resume=native or None, native=True
+        )
 
     def record_phase(self, phase):
         if self.turn_id and not phase.startswith("Output  "):
@@ -509,6 +633,15 @@ class Chat:
                 )
 
     def finish_turn(self, completed=True):
+        if self.turn_id and self.turn_native:
+            sessions = self.native_sessions()
+            record = sessions.get(self.turn_agent)
+            if isinstance(record, dict) and record.get("id") == self.turn_native:
+                # After an interruption the session may lack the request: send it again.
+                if completed:
+                    record["seen"] = self.db.execute("SELECT max(id) FROM messages").fetchone()[0]
+                record["interrupted"] = not completed
+                self.save_native(sessions)
         if self.turn_id:
             with self.db:
                 self.db.execute(
@@ -516,6 +649,7 @@ class Chat:
                     ("done" if completed else "interrupted", self.turn_id),
                 )
             self.turn_id = None
+            self.turn_native = None
             self.publish_session()
         if self.turn_lock:
             self.turn_lock.close()
@@ -532,6 +666,41 @@ class Chat:
                 self.proc.wait()
             except ProcessLookupError:
                 pass
+
+
+def clip_output(role, value, keep=2400):
+    """Long command output shortened for a prompt: its start and its end."""
+    if role not in ("tool", "shell") or len(value) <= keep:
+        return value
+    head, tail = keep * 2 // 3, keep // 4
+    return (
+        value[:head]
+        + f" … [{len(value) - head - tail} characters left out] … "
+        + value[-tail:]
+    )
+
+
+def slash_note(message):
+    if re.match(r"/[\w:.-]+(\s|$)", message) and not Path(message.split(maxsplit=1)[0]).exists():
+        return (
+            "The user typed a slash command. Run it the way your CLI would: invoke the "
+            "skill or custom command of that name, or say that none is available."
+        )
+    return ""
+
+
+def native_transcript(agent, sid, cwd):
+    """Whether the agent's CLI still has the saved session `sid` to resume."""
+    if not re.fullmatch(r"[A-Za-z0-9-]{1,128}", sid or ""):
+        return False
+    if agent == "claude":
+        home = Path(os.environ.get("CLAUDE_CONFIG_DIR") or Path.home() / ".claude")
+        slug = re.sub(r"[^A-Za-z0-9]", "-", str(cwd))
+        return (home / "projects" / slug / (sid + ".jsonl")).is_file() or any(
+            home.glob("projects/*/" + sid + ".jsonl")
+        )
+    home = Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex")
+    return any(home.glob("sessions/*/*/*/rollout-*-" + sid + ".jsonl"))
 
 
 def output_events(agent, row):

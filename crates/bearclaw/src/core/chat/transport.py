@@ -3,7 +3,9 @@
 import threading
 
 
-def launch_options(agent, launcher, model, cwd, ask):
+def launch_options(agent, launcher, model, cwd, ask, native=None):
+    """The command and Codex thread options for one turn. `native` is None for a throwaway
+    turn (background reviews), "" to start a saved session, or the saved session to resume."""
     args = list(launcher)
     if agent == "claude":
         if ask:
@@ -15,10 +17,12 @@ def launch_options(agent, launcher, model, cwd, ask):
                 modes += args[args.index("--permission-mode") + 1 :][:1]
             if not modes or modes[-1] not in ("manual", "plan", "dontAsk"):
                 args += ["--permission-mode", "manual"]
+        args += ["-p", "--verbose"]
+        if native is None:
+            args.append("--no-session-persistence")
+        elif native:
+            args += ["--resume", native]
         args += [
-            "-p",
-            "--verbose",
-            "--no-session-persistence",
             "--input-format",
             "stream-json",
             "--output-format",
@@ -32,7 +36,7 @@ def launch_options(agent, launcher, model, cwd, ask):
         if model:
             args += ["--model", model]
         return args, {}
-    options = {"cwd": str(cwd), "ephemeral": True}
+    options = {"cwd": str(cwd), "ephemeral": native is None}
     forwarded = [args[0]]
     i = 1
     while i < len(args):
@@ -66,8 +70,14 @@ def launch_options(agent, launcher, model, cwd, ask):
 
 
 class TurnStream:
-    def __init__(self, proc, agent, prompt, options):
+    def __init__(self, proc, agent, prompt, options, resume=None, native=False):
         self.proc, self.agent, self.prompt, self.options = proc, agent, prompt, options
+        # `native`: report the saved session as ("session", id). `resume`: the saved session
+        # this turn continues; when the CLI cannot load it, `resume_failed` is set instead of
+        # an error so the turn can start over from the history.
+        self.resume, self.native = resume, native
+        self.established = False
+        self.resume_failed = False
         self.writer = threading.Lock()
         self.thread = None
         self.running_tools = {}
@@ -157,6 +167,13 @@ class TurnStream:
                     )
             elif kind == "control_cancel_request":
                 yield "withdraw", row.get("request_id")
+            elif kind == "system" and row.get("subtype") == "init":
+                self.established = True
+                if self.native and row.get("session_id"):
+                    yield "session", row["session_id"]
+            elif kind == "result" and self.resume and not self.established:
+                self.resume_failed = True
+                self.finish_input()
             elif kind == "stream_event":
                 event = row.get("event", {})
                 block = event.get("content_block", {})
@@ -182,13 +199,24 @@ class TurnStream:
         p = row.get("params", {})
         if not method and "id" in row:
             if "error" in row:
-                yield "error", row["error"].get("message", "Codex request failed")
+                if row["id"] == 2 and self.resume:
+                    self.resume_failed = True
+                else:
+                    yield "error", row["error"].get("message", "Codex request failed")
                 self.finish_input()
             elif row["id"] == 1:
                 self.send({"method": "initialized"})
-                self.send({"id": 2, "method": "thread/start", "params": self.options})
+                if self.resume:
+                    params = {k: v for k, v in self.options.items() if k != "ephemeral"}
+                    params["threadId"] = self.resume
+                    self.send({"id": 2, "method": "thread/resume", "params": params})
+                else:
+                    self.send({"id": 2, "method": "thread/start", "params": self.options})
             elif row["id"] == 2:
                 self.thread = row["result"]["thread"]["id"]
+                self.established = True
+                if self.native:
+                    yield "session", self.thread
                 self.send(
                     {
                         "id": 3,

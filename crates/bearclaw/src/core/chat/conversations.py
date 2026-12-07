@@ -87,12 +87,26 @@ def conversations(chat):
         except (OSError, sqlite3.Error):
             continue
 
+    # The CLI sessions a shared chat runs its turns in are that chat, not conversations of their own.
+    owned = set()
     for path in chat.path.parent.glob("*.sqlite3"):
         if not re.fullmatch(r"[a-f0-9]{64}", path.stem):
             continue
         try:
             with closing(read_only(path)) as db:
                 settings = dict(db.execute("SELECT key,value FROM settings"))
+                try:
+                    current = json.loads(settings.get("native_v1") or "{}").values()
+                    owned.update(
+                        sid
+                        for sid in [
+                            *json.loads(settings.get("native_owned") or "[]"),
+                            *(r.get("id") for r in current if isinstance(r, dict)),
+                        ]
+                        if isinstance(sid, str)
+                    )
+                except (ValueError, TypeError, AttributeError):
+                    pass
                 if settings.get("cwd") != cwd or "model" not in settings:
                     continue
                 first = db.execute(
@@ -115,6 +129,11 @@ def conversations(chat):
             )
         except (OSError, sqlite3.Error, ValueError):
             continue
+
+    for sid in owned:
+        entry = entries.get(journal_key(sid))
+        if entry and not entry[2].get("saved"):
+            del entries[journal_key(sid)]
 
     rows = []
     for key, (stamp, title, source) in sorted(

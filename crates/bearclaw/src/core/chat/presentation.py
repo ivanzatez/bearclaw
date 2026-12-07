@@ -123,6 +123,12 @@ def grouped_activity(messages):
             yield "activity", f"{count} tool events  ·  {title}"
 
 
+def approval_reason(params):
+    """Why the agent asks, when it says: Claude's decision_reason (e.g. a guarded
+    rm that even a skip-permissions launcher asks about), Codex's reason."""
+    return str(params.get("decision_reason") or params.get("reason") or "")
+
+
 def approval_preview(title, details):
     edits = details.get("edits", [details]) if title in ("Edit", "MultiEdit") else []
     for edit in edits:

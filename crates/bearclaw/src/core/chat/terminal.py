@@ -39,13 +39,22 @@ HELP = """Commands
 
 Keys
 - Enter sends, Shift+Enter or Ctrl+J adds a line, Enter during a turn queues the message.
-- Esc or Ctrl+C stops the current turn. Ctrl+T expands tool output. PgUp/PgDn scroll."""
+- Esc or Ctrl+C stops the current turn. Ctrl+T expands tool output. PgUp/PgDn or the mouse wheel scroll.
+- An approval request: y or Enter allows it, n or Esc declines it (Ctrl+Y and Ctrl+N work too), Ctrl+C stops the turn."""
 
+
+# Seconds an approval request ignores its keys after it appears, so a key meant for the
+# message being typed, or a second press, does not answer it.
+APPROVAL_ARM = 0.4
 
 ALIASES = {
     "/new": "/clear", "/reset": "/clear", "/approvals": "/permissions",
     "/cost": "/usage", "/context": "/status",
 }
+
+# Button and wheel reports in SGR form. Only inside tmux, where the dashboard and tmux's
+# own selection handle the mouse: in a plain terminal they would take its text selection.
+MOUSE_ON, MOUSE_OFF = "\x1b[?1000h\x1b[?1006h", "\x1b[?1006l\x1b[?1000l"
 
 COMPACT = (
     "The user ran /compact: the conversation continues in a fresh context that holds only your "
@@ -224,7 +233,9 @@ class Terminal:
         self.active_reviews = set()
         self.next_review_poll = 0
         self.approval_offset = 0
+        self.approval_shown = 0.0
         self.compacting = False
+        self.mouse = bool(os.environ.get("TMUX"))
         if pick:
             self.open_picker()
 
@@ -685,6 +696,46 @@ class Terminal:
                 width - 4,
             )
         put(win, h - 2, x, "╰" + "─" * (width - 2) + "╯", edge)
+        hints, hint_style = self.footer(width, shell, queued)
+        if self.busy and self.phase:
+            render_message_line(
+                win,
+                frame - 1,
+                x,
+                highlighted(self.phase),
+                "call",
+                False,
+                width - 4,
+                styles,
+            )
+        put(win, h - 1, x + 1, self.notice or hints, hint_style, width - 2)
+        if self.approvals:
+            # Dim everything but the footer, like the picker, so the request reads as a dialog.
+            for y in range(h - 1):
+                win.chgat(y, 0, -1, styles["muted"])
+            self.draw_approval(h, w)
+        elif self.detail is not None:
+            self.draw_detail(h, w)
+        elif self.pick is not None:
+            for y in range(h):
+                win.chgat(y, 0, -1, styles["muted"])
+            self.draw_picker(h, w)
+        else:
+            win.move(frame + 1 + row - first, x + 2 + col)
+        try:
+            curses.curs_set(0 if self.pick is not None or self.approvals or self.detail else 1)
+        except curses.error:
+            pass
+        win.refresh()
+
+    def footer(self, width, shell, queued):
+        """The bottom line and its style. A pending approval replaces the running
+        clock: the turn is waiting for the user, not working."""
+        if self.approvals:
+            return (
+                "▲ Waiting for your approval  ·  y/Enter allow  ·  n/Esc deny",
+                self.styles["flag"] | curses.A_BOLD,
+            )
         if self.busy:
             self.last_second = int(time.monotonic() - self.started_at)
             hints = f"● Working  {self.last_second // 60}:{self.last_second % 60:02}  ·  Enter queue  ·  Esc stop"
@@ -702,33 +753,7 @@ class Terminal:
             hints += "  ·  PgUp/PgDn history  ·  Ctrl+T tools"
         if self.anchor is not None:
             hints = "History match  ·  PgUp/PgDn browse  ·  End latest"
-        if self.busy and self.phase:
-            render_message_line(
-                win,
-                frame - 1,
-                x,
-                highlighted(self.phase),
-                "call",
-                False,
-                width - 4,
-                styles,
-            )
-        put(win, h - 1, x + 1, self.notice or hints, styles["muted"], width - 2)
-        if self.approvals:
-            self.draw_approval(h, w)
-        elif self.detail is not None:
-            self.draw_detail(h, w)
-        elif self.pick is not None:
-            for y in range(h):
-                win.chgat(y, 0, -1, styles["muted"])
-            self.draw_picker(h, w)
-        else:
-            win.move(frame + 1 + row - first, x + 2 + col)
-        try:
-            curses.curs_set(0 if self.pick is not None or self.approvals or self.detail else 1)
-        except curses.error:
-            pass
-        win.refresh()
+        return hints, self.styles["muted"]
 
     def draw_detail(self, h, w):
         title, body, recover_id = self.detail
@@ -762,6 +787,11 @@ class Terminal:
         )
         title = params.get("tool_name") or method.split("/")[1]
         lines = []
+        reason = approval_reason(params)
+        if reason:
+            lines.extend(
+                ("flag", p) for p in wrap_cells("Why: " + reason, max(2, width - 5), False)
+            )
         for tone, line in approval_preview(title, details):
             lines.extend((tone, p) for p in wrap_cells(line, max(2, width - 5), False))
         if lines:
@@ -795,7 +825,7 @@ class Terminal:
             if method == "item/permissions/requestApproval"
             else "Allow once"
         )
-        put(panel, height - 2, 1, f"^Y {grant}   ^N Deny", curses.A_BOLD, width - 2)
+        put(panel, height - 2, 1, f"y/Enter {grant}   n/Esc Deny", curses.A_BOLD, width - 2)
         put(
             panel,
             height - 1,
@@ -963,7 +993,8 @@ class Terminal:
         curses.def_prog_mode()
         curses.endwin()
         out.write(
-            "\x1b[?2004l\x1b[H\x1b[2J\x1b[1m$ " + command + "\x1b[0m\x1b[2m   in "
+            (MOUSE_OFF if self.mouse else "")
+            + "\x1b[?2004l\x1b[H\x1b[2J\x1b[1m$ " + command + "\x1b[0m\x1b[2m   in "
             + str(self.chat.cwd) + "\x1b[0m\r\n"
         )
         out.flush()
@@ -974,7 +1005,7 @@ class Terminal:
         except OSError as error:
             code, output = 127, str(error)
         finally:
-            out.write("\x1b[?2004h")
+            out.write("\x1b[?2004h" + (MOUSE_ON if self.mouse else ""))
             out.flush()
             curses.reset_prog_mode()
             self.win.clearok(True)
@@ -1000,11 +1031,23 @@ class Terminal:
                 f"- Directory: `{chat.cwd}`",
                 "- Permissions: " + ("ask" if chat.ask_permissions else "configured"),
                 f"- Messages: {kept} in context{since}, {total} in this conversation",
-                f"- Each turn sends about {len(chat.prompt('')):,} characters of history"
-                " (recent messages up to 96,000, then handoff notes)",
+                self.session_status(),
                 f"- Queued messages: {chat.queued_count()}",
                 f"- Journal: `{chat.path}`",
             ]
+        )
+
+    def session_status(self):
+        record = self.chat.resumable()
+        if record:
+            return (
+                f"- Session: the next turn continues {self.chat.agent.title()}'s saved session "
+                f"`{record['id']}` and sends only the new messages"
+            )
+        return (
+            f"- Session: the next turn starts a new {self.chat.agent.title()} session with about "
+            f"{len(self.chat.prompt('')):,} characters of history"
+            " (recent messages up to 96,000, then handoff notes)"
         )
 
     def show_command(self, title, args):
@@ -1089,12 +1132,45 @@ class Terminal:
         ).start()
         return True
 
+    def lost_session(self, detail):
+        """The CLI ended the turn because it could not load the saved session. A turn the
+        user stopped is not one, however early."""
+        stream = self.chat.stream
+        return bool(
+            stream.resume_failed
+            or (
+                stream.resume
+                and not stream.established
+                and "No conversation found" in detail
+            )
+        )
+
+    def restart_turn(self):
+        """Run the same turn again in a new session that gets the conversation's history."""
+        try:
+            self.chat.restart_fresh()
+        except (OSError, ValueError, KeyError) as exc:
+            self.chat.append("error", str(exc))
+            return False
+        self.approvals.clear()
+        self.partial = self.summary = ""
+        self.completed, self.last_assistant = False, None
+        self.phase = "Starting " + self.chat.agent.title()
+        threading.Thread(
+            target=read_output,
+            args=(self.chat.stream, self.inbox),
+            daemon=True,
+        ).start()
+        return True
+
     def receive(self):
         dirty = self.poll_reviews()
         while not self.inbox.empty():
             kind, value = self.inbox.get()
             dirty = True
             if kind == "approval":
+                if not self.approvals:
+                    self.approval_shown = time.monotonic()
                 self.approvals.append(value)
                 self.chat.publish_session(waiting=bool(self.approvals))
                 self.approval_offset = 0
@@ -1102,6 +1178,8 @@ class Terminal:
                 self.approvals = [r for r in self.approvals if r[0] != value]
                 self.chat.publish_session(waiting=bool(self.approvals))
                 self.approval_offset = 0
+            elif kind == "session":
+                self.chat.remember_native(value)
             elif kind == "phase":
                 self.chat.record_phase(value)
                 self.phase = value
@@ -1114,6 +1192,8 @@ class Terminal:
             elif kind == "summary":
                 self.summary = ""
                 self.chat.append("summary", value)
+            elif kind == "exit" and self.lost_session(value[1]) and self.restart_turn():
+                continue
             elif kind == "exit":
                 self.approvals.clear()
                 if self.partial:
@@ -1158,15 +1238,74 @@ class Terminal:
                     self.last_assistant = value
         return dirty
 
+    def escape(self):
+        """What followed ESC: None when nothing did, "\\r" for Return, a CSI sequence
+        such as "[200~", or "" when another key followed (it is left unread)."""
+        # Dashboard/iTerm use ESC + Return. Kitty and xterm can supply CSI
+        # sequences directly. Stop at the terminator so fast typing survives.
+        self.win.timeout(40)
+        seq = ""
+        try:
+            c = self.win.get_wch()
+            if c in ("\r", "\n", curses.KEY_ENTER):
+                return "\r"
+            if c != "[":
+                curses.unget_wch(c)
+                return ""
+            seq = "["
+            while len(seq) < 24:
+                c = self.win.get_wch()
+                if not isinstance(c, str):
+                    curses.unget_wch(c)
+                    break
+                seq += c
+                if "@" <= c <= "~":
+                    break
+        except curses.error:
+            return seq or None
+        finally:
+            self.win.timeout(100)
+        return seq
+
+    def wheel(self, button):
+        """An SGR mouse report: 64 is a wheel notch up, 65 down. Clicks are ignored."""
+        if button not in (64, 65):
+            return
+        down = button == 65
+        step = 3 if down else -3
+        if self.approvals:
+            self.approval_offset += step
+        elif self.detail is not None:
+            self.detail_offset += step
+        elif self.pick is not None:
+            last = len(self.matches()) - 1
+            self.pick = max(0, min(last, self.pick + (1 if down else -1)))
+        elif self.anchor is not None and down and not self.scroll:
+            self.anchor = self.chat.db.execute(
+                "SELECT min(id) FROM messages WHERE id > ?", (self.anchor,)
+            ).fetchone()[0]
+        else:
+            self.scroll = max(0, self.scroll - step)
+
     def key(self, k):
+        seq = self.escape() if k == "\x1b" else None
+        mouse = re.fullmatch(r"\[<(\d+);\d+;\d+[Mm]", seq or "")
+        if mouse:
+            self.wheel(int(mouse[1]))
+            return
         self.notice = ""
         if self.approvals:
-            if k in ("\x19", "\x0e"):
+            allow = k in ("\x19", "y", "Y", "\r", "1", curses.KEY_ENTER)
+            deny = k in ("\x0e", "n", "N") or (k == "\x1b" and seq is None)
+            if allow or deny:
+                if time.monotonic() - self.approval_shown < APPROVAL_ARM:
+                    return
                 try:
-                    self.chat.stream.decide(self.approvals[0], k == "\x19")
+                    self.chat.stream.decide(self.approvals[0], allow)
                 except OSError as error:
                     self.notice = str(error)
                 self.approvals.pop(0)
+                self.approval_shown = time.monotonic()
                 self.chat.publish_session(waiting=bool(self.approvals))
                 self.approval_offset = 0
             elif k in (curses.KEY_NPAGE, curses.KEY_DOWN):
@@ -1302,37 +1441,11 @@ class Terminal:
         elif k == "\x15":
             self.edit, self.pos = "", 0
         elif k == "\x1b":
-            # Dashboard/iTerm use ESC + Return. Kitty and xterm can supply CSI
-            # sequences directly. Stop at the terminator so fast typing survives.
-            self.win.timeout(40)
-            seq = ""
-            alone = True
-            try:
-                c = self.win.get_wch()
-                alone = False
-                if c in ("\r", "\n", curses.KEY_ENTER):
-                    self.insert_text("\n")
-                elif c == "[":
-                    seq = "["
-                    while len(seq) < 24:
-                        c = self.win.get_wch()
-                        if not isinstance(c, str):
-                            curses.unget_wch(c)
-                            break
-                        seq += c
-                        if "@" <= c <= "~":
-                            break
-                else:
-                    curses.unget_wch(c)
-            except curses.error:
-                pass
-            finally:
-                self.win.timeout(100)
-            if alone and self.busy:
+            if seq is None and self.busy:
                 self.chat.stop()
             elif seq in ("[200~", "[201~"):
                 self.pasting = seq == "[200~"
-            elif seq in ("[13;2u", "[27;2;13~"):
+            elif seq in ("\r", "[13;2u", "[27;2;13~"):
                 self.insert_text("\n")
         elif isinstance(k, str) and (k.isprintable() or self.pasting and k in "\n\r\t"):
             self.insert_text(k)
@@ -1346,7 +1459,7 @@ class Terminal:
         curses.nonl()
         self.win.keypad(True)
         self.win.timeout(100)
-        sys.stdout.write("\x1b[?2004h")
+        sys.stdout.write("\x1b[?2004h" + (MOUSE_ON if self.mouse else ""))
         sys.stdout.flush()
         self.draw()
         try:
@@ -1366,7 +1479,7 @@ class Terminal:
         except EOFError:
             pass
         finally:
-            sys.stdout.write("\x1b[?2004l")
+            sys.stdout.write("\x1b[?2004l" + (MOUSE_OFF if self.mouse else ""))
             sys.stdout.flush()
             self.chat.stop()
 
