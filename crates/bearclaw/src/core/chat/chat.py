@@ -223,7 +223,26 @@ class Chat:
         with self.db:
             self.db.execute("INSERT INTO messages(role,text) VALUES(?,?)", (role, text))
 
-    def find_messages(self, query, before=None, limit=60, recall=False):
+    def context_start(self):
+        """The last /clear or /compact boundary: (message id, summary), or (0, "")."""
+        row = self.db.execute(
+            "SELECT id,text FROM messages WHERE role='clear' ORDER BY id DESC LIMIT 1"
+        ).fetchone()
+        return row or (0, "")
+
+    def clear(self, summary=""):
+        """Start a new context. Earlier messages stay in the journal for /history."""
+        with self.db:
+            mid = self.db.execute(
+                "INSERT INTO messages(role,text) VALUES('clear',?)", (summary,)
+            ).lastrowid
+            self.db.execute(
+                "INSERT OR REPLACE INTO settings VALUES('handoff_v1',?)",
+                (dump({"cursor": mid, "groups": {}}),),
+            )
+        return mid
+
+    def find_messages(self, query, before=None, limit=60, recall=False, after=0):
         before = before if before is not None else (1 << 63) - 1
         words = list(dict.fromkeys(re.findall(r"[^\W_]+", query.casefold())))[:16]
         if not words:
@@ -262,15 +281,16 @@ class Chat:
             return self.db.execute(
                 "SELECT m.id,m.role,snippet(message_search,0,'','',' … ',24) "
                 "FROM message_search JOIN messages m ON m.id=message_search.rowid "
-                "WHERE message_search MATCH ? AND m.id < ? ORDER BY rank,m.id DESC LIMIT ?",
-                (join.join('"' + word + '"*' for word in words), before, limit),
+                "WHERE message_search MATCH ? AND m.id < ? AND m.id > ? "
+                "ORDER BY rank,m.id DESC LIMIT ?",
+                (join.join('"' + word + '"*' for word in words), before, after, limit),
             ).fetchall()
         conditions = join.join("instr(lower(text),?) > 0" for _ in words)
         return self.db.execute(
-            "SELECT id,role,substr(text,1,180) FROM messages WHERE id < ? AND ("
+            "SELECT id,role,substr(text,1,180) FROM messages WHERE id < ? AND id > ? AND ("
             + conditions
             + ") ORDER BY id DESC LIMIT ?",
-            (before, *words, limit),
+            (before, after, *words, limit),
         ).fetchall()
 
     def prompt(self, message):
@@ -278,9 +298,12 @@ class Chat:
         remaining = 96000
         earlier = []
         handoff = ""
+        start, summary = self.context_start()
+        shell = False
         for mid, role, value in self.db.execute(
-            "SELECT id,role,text FROM messages ORDER BY id DESC"
+            "SELECT id,role,text FROM messages WHERE id > ? ORDER BY id DESC", (start,)
         ):
+            shell = shell or role == "shell"
             line = dump([role, value])
             if len(line) > remaining:
                 if remaining > 256:
@@ -293,18 +316,37 @@ class Chat:
                         )
                     )
                 handoff = handoff_notes(self.db)
-                hits = self.find_messages(message, before=mid + 1, limit=6, recall=True)
+                hits = self.find_messages(
+                    message, before=mid + 1, limit=6, recall=True, after=start
+                )
                 for hit_id, hit_role, excerpt in sorted(hits):
                     earlier.append(dump([hit_id, hit_role, excerpt[:1200]]))
                 break
             rows.append(line)
             remaining -= len(line) + 1
+        if not start:
+            journal = " (messages table: id, role, text).\n"
+        elif summary:
+            journal = (
+                f" (messages table: id, role, text). Messages up to id {start} were "
+                "compacted by the user into this summary:\n" + summary + "\n"
+            )
+        else:
+            journal = (
+                f" (messages table: id, role, text). The user cleared the context at id {start}: "
+                "this is a new conversation, so ignore earlier messages.\n"
+            )
         return (
             "Continue this Bearclaw conversation in the current working directory. "
             "The following JSON lines are previous messages and tool output, for context. "
-            "Older text is available in the local SQLite file "
+            + (
+                'Rows with role "shell" are commands the user ran in a terminal with ! and their output. '
+                if shell
+                else ""
+            )
+            + "Older text is available in the local SQLite file "
             + str(self.path)
-            + " (messages table: id, role, text).\n"
+            + journal
             + (
                 "Shared handoff (historical excerpts in message order within each section):\n"
                 + handoff
@@ -320,6 +362,13 @@ class Chat:
                 else ""
             )
             + "\n".join(reversed(rows))
+            + (
+                "\n\nThe user typed a slash command. Run it the way your CLI would: invoke the "
+                "skill or custom command of that name, or say that none is available."
+                if re.match(r"/[\w:.-]+(\s|$)", message)
+                and not Path(message.split(maxsplit=1)[0]).exists()
+                else ""
+            )
             + "\n\nCurrent user message:\n"
             + message
         )
@@ -372,7 +421,9 @@ class Chat:
             "SELECT id,text FROM queued_messages ORDER BY id LIMIT 1"
         ).fetchone()
 
-    def start(self, message, role="user", review_key=None, recover_id=None, queued_id=None):
+    def start(
+        self, message, role="user", review_key=None, recover_id=None, queued_id=None, label=None
+    ):
         agent = self.agent
         args, options = launch_options(
             agent, self.commands[agent], self.model, self.cwd, self.ask_permissions
@@ -409,7 +460,7 @@ class Chat:
         # No prompt reaches the provider until the UI starts the stream reader.
         try:
             with self.db:
-                label = (
+                label = label or (
                     message
                     if role == "user"
                     else (

@@ -3,8 +3,158 @@
 import curses
 import queue
 import itertools
+import pty
+import select
+import termios
 import threading
 import time
+import tty
+import warnings
+
+# Claude Code and Codex screens that only their own terminal UI can show.
+NATIVE_COMMANDS = {
+    "add-dir", "bug", "config", "doctor", "export", "fast", "feedback", "hooks", "ide",
+    "install-github-app", "keybindings", "login", "logout", "mcp", "memory", "mention",
+    "output-style", "plugin", "plugins", "privacy-settings", "release-notes", "rewind",
+    "sandbox", "settings", "statusline", "terminal-setup", "theme", "undo", "upgrade", "vim",
+}
+
+HELP = """Commands
+- `!command` runs a shell command in this terminal, in the chat's directory. Interactive commands work (`!aws sso login`, `!gh auth login`). The command and its output join the conversation, so the next turn sees them.
+- `/clear` (also `/new`, `/reset`) starts a fresh context. Earlier messages stay searchable with `/history`.
+- `/compact [focus]` asks the agent for a summary, then continues with only that summary as context.
+- `/model [filter]` or Ctrl+G picks Claude or Codex and the model.
+- `/resume`, `/continue` [search] reopens a conversation from this project.
+- `/history words` searches this conversation. `/handoff` shows the shared notes both agents read.
+- `/status` (also `/context`) shows the agent, model, directory, permissions and context size.
+- `/usage` (also `/cost`) shows the Claude and Codex usage limits.
+- `/diff` shows the uncommitted changes in the chat's directory.
+- `/copy` copies the last reply to the clipboard.
+- `/permissions ask|configured` (also `/approvals`) switches between approval prompts and the launcher's policy.
+- `/prs`, `/review` or Ctrl+P starts background PR reviews. `/agents` lists the delegated sessions.
+- `/recover [turn]` inspects and resumes an interrupted turn.
+- `/exit`, `/quit` leaves the chat.
+- Any other `/name` goes to the agent, which runs the skill or custom command of that name.
+- Screens of the agent's own terminal UI (`/mcp`, `/login`, `/config`, …): run `!claude` or `!codex` and use them there.
+
+Keys
+- Enter sends, Shift+Enter or Ctrl+J adds a line, Enter during a turn queues the message.
+- Esc or Ctrl+C stops the current turn. Ctrl+T expands tool output. PgUp/PgDn scroll."""
+
+
+ALIASES = {
+    "/new": "/clear", "/reset": "/clear", "/approvals": "/permissions",
+    "/cost": "/usage", "/context": "/status",
+}
+
+COMPACT = (
+    "The user ran /compact: the conversation continues in a fresh context that holds only your "
+    "reply. Write a summary that lets you or another agent carry on: the user's goals and requests, "
+    "decisions and their reasons, what was done (files changed, commands run and their results), "
+    "open questions and the next steps. Keep names, paths, IDs, numbers and quoted errors exact. "
+    "Leave out standing instructions your CLI loads by itself (CLAUDE.md, AGENTS.md, skills). "
+    "Do not run tools or change anything. Reply with the summary only."
+)
+
+
+def clean_output(data):
+    """Terminal output as plain text: no escape sequences, progress redraws or controls."""
+    text = data.decode(errors="replace")
+    text = re.sub(r"\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)", "", text)
+    text = re.sub(r"\x1b\[[0-?]*[ -/]*[@-~]|\x1b[ -/]*[0-~]", "", text)
+    lines = []
+    for line in text.replace("\r\n", "\n").split("\n"):
+        line = line.rstrip("\r").rsplit("\r", 1)[-1]
+        while "\b" in line:
+            line = re.sub(r"[^\b]?\b", "", line, count=1)
+        lines.append("".join(c for c in line if c == "\t" or c.isprintable()))
+    text = "\n".join(lines).strip("\n")
+    if len(text) > 30000:
+        text = text[:4000] + f"\n… {len(text) - 30000} characters omitted …\n" + text[-26000:]
+    return text
+
+
+def run_shell(command, cwd, umask, stdin, stdout):
+    """Run a command on a pseudo-terminal that mirrors this one; return (exit code, output)."""
+    shell = os.environ.get("SHELL") or "/bin/sh"
+    env = os.environ.copy()
+    for key in ("BEARCLAW_CHAT_DASHBOARD", "CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT"):
+        env.pop(key, None)
+    try:
+        size = fcntl.ioctl(stdout, termios.TIOCGWINSZ, b"\0" * 8)
+    except OSError:
+        size = None
+    with warnings.catch_warnings():
+        # The child only execs, so the threads reading the agent's pipes do not matter.
+        warnings.simplefilter("ignore", DeprecationWarning)
+        pid, master = pty.fork()
+    if pid == 0:
+        try:
+            if size:
+                fcntl.ioctl(0, termios.TIOCSWINSZ, size)
+            os.chdir(cwd)
+            os.umask(umask)
+            os.execvpe(shell, [shell, "-c", command], env)
+        except OSError as error:
+            os.write(2, f"{shell}: {error}\n".encode())
+        os._exit(127)
+
+    def resize(*_):
+        try:
+            fcntl.ioctl(master, termios.TIOCSWINSZ, fcntl.ioctl(stdout, termios.TIOCGWINSZ, b"\0" * 8))
+        except OSError:
+            pass
+
+    def write(fd, data):
+        while data:
+            data = data[os.write(fd, data):]
+
+    try:
+        saved = termios.tcgetattr(stdin)
+        tty.setraw(stdin)
+    except termios.error:
+        saved = None
+    previous = signal.signal(signal.SIGWINCH, resize)
+    captured = bytearray()
+    sources = [master, stdin]
+    status = None
+    try:
+        while True:
+            if status is None:
+                done, code = os.waitpid(pid, os.WNOHANG)
+                if done:
+                    status = code
+            # After the shell exits, drain what it wrote and stop, even if a
+            # background child still holds the terminal open.
+            ready = select.select(sources, [], [], 0.05 if status is not None else 0.25)[0]
+            if master in ready:
+                try:
+                    data = os.read(master, 65536)
+                except OSError:
+                    data = b""
+                if not data:
+                    break
+                write(stdout, data)
+                captured += data
+                if len(captured) > 2_000_000:
+                    del captured[: len(captured) - 1_000_000]
+            elif status is not None:
+                break
+            if stdin in ready:
+                data = os.read(stdin, 4096)
+                if data:
+                    write(master, data)
+                else:
+                    sources.remove(stdin)
+    finally:
+        signal.signal(signal.SIGWINCH, previous)
+        if saved is not None:
+            termios.tcsetattr(stdin, termios.TCSAFLUSH, saved)
+        os.close(master)
+    if status is None:
+        status = os.waitpid(pid, 0)[1]
+    code = os.waitstatus_to_exitcode(status)
+    return (128 - code if code < 0 else code), clean_output(bytes(captured))
 
 
 def read_output(stream, inbox):
@@ -74,6 +224,7 @@ class Terminal:
         self.active_reviews = set()
         self.next_review_poll = 0
         self.approval_offset = 0
+        self.compacting = False
         if pick:
             self.open_picker()
 
@@ -433,7 +584,8 @@ class Terminal:
             pending.append(("summary", self.summary))
         if self.anchor is None:
             saved = self.chat.db.execute(
-                "SELECT role,text FROM messages ORDER BY id DESC"
+                "SELECT role,text FROM messages WHERE id >= ? ORDER BY id DESC",
+                (self.chat.context_start()[0],),
             )
         else:
             pending = []
@@ -515,6 +667,9 @@ class Terminal:
         if queued:
             title = f"{queued} queued · " + title
         edge = styles[agent]
+        shell = self.edit.startswith("!")
+        if shell:
+            title, edge = "! Shell · runs in this terminal, output joins the chat", styles["flag"]
         put(win, frame, x, "╭" + "─" * (width - 2) + "╮", edge)
         put(win, frame, x + 3, " " + title + " ", edge | curses.A_BOLD, width - 6)
         for i in range(n):
@@ -532,13 +687,15 @@ class Terminal:
         put(win, h - 2, x, "╰" + "─" * (width - 2) + "╯", edge)
         if self.busy:
             self.last_second = int(time.monotonic() - self.started_at)
-            hints = f"● Working  {self.last_second // 60}:{self.last_second % 60:02}  ·  Enter queue  ·  Ctrl+C stop"
+            hints = f"● Working  {self.last_second // 60}:{self.last_second % 60:02}  ·  Enter queue  ·  Esc stop"
+        elif shell:
+            hints = "Enter run  ·  Ctrl+C inside stops the command"
         elif queued:
             hints = "Enter to continue queue"
         else:
             hints = (
-                "Enter send  ·  ⇧Enter newline  ·  ^G model"
-                if width >= 50
+                "Enter send  ·  ⇧Enter newline  ·  ^G model  ·  /help"
+                if width >= 58
                 else "Enter send  ·  ^G model"
             )
         if width >= 68:
@@ -655,15 +812,54 @@ class Terminal:
             if not self.busy:
                 self.start_next_queued()
             return
+        if message.startswith("!"):
+            self.edit, self.pos = "", 0
+            self.shell(message[1:].strip())
+            return
         command, _, query = message.partition(" ")
+        command = ALIASES.get(command, command)
         if self.busy and command in (
-            "/resume", "/continue", "/model", "/permissions", "/recover", "/quit", "/exit"
+            "/resume", "/continue", "/model", "/permissions", "/recover", "/quit", "/exit",
+            "/clear", "/compact",
         ):
             self.notice = "Use this command after the current turn."
             return
         self.edit = ""
         self.pos = 0
-        if command in ("/resume", "/continue"):
+        if command == "/clear":
+            self.chat.clear()
+            self.anchor, self.scroll = None, 0
+            self.notice = "Context cleared · /history still finds earlier messages"
+        elif command == "/compact":
+            start, _ = self.chat.context_start()
+            if not self.chat.db.execute(
+                "SELECT 1 FROM messages WHERE id > ? LIMIT 1", (start,)
+            ).fetchone():
+                self.notice = "Nothing to compact yet."
+            elif self.begin_turn(
+                COMPACT + ("\nFocus the summary on: " + query.strip() if query.strip() else ""),
+                "compact",
+                label=message,
+            ):
+                self.compacting = True
+                self.phase = "Compacting"
+        elif command == "/help":
+            self.detail, self.detail_offset = ("Shared chat · commands and keys", HELP, None), 0
+        elif command == "/status":
+            self.detail, self.detail_offset = ("Status", self.status(), None), 0
+        elif command == "/usage":
+            self.show_command("Usage", [self.chat.config["binary"], "usage"])
+        elif command == "/diff":
+            self.show_diff()
+        elif command == "/copy":
+            self.copy_reply()
+        elif command[1:] in NATIVE_COMMANDS and command.startswith("/"):
+            binary = Path(self.chat.commands[self.chat.agent][0]).name
+            self.notice = (
+                f"{command} is a screen of {self.chat.agent.title()}'s own terminal. "
+                f"Run !{binary} and use {command} there."
+            )
+        elif command in ("/resume", "/continue"):
             self.open_history(query.strip())
         elif command in ("/prs", "/review"):
             self.open_reviews()
@@ -746,8 +942,10 @@ class Terminal:
             self.notice = (
                 f"Permissions: {mode} · /permissions ask or /permissions configured"
             )
-        elif message == "/model":
+        elif command == "/model":
             self.open_picker()
+            if query.strip():
+                self.query, self.pick = query.strip(), 0
         elif message in ("/exit", "/quit"):
             self.leave()
         elif self.busy or self.chat.queued_count():
@@ -756,6 +954,113 @@ class Terminal:
                 self.start_next_queued()
         else:
             self.begin_turn(message, "user")
+
+    def shell(self, command):
+        if not command:
+            self.notice = "Type a command after ! to run it here."
+            return
+        out = sys.stdout
+        curses.def_prog_mode()
+        curses.endwin()
+        out.write(
+            "\x1b[?2004l\x1b[H\x1b[2J\x1b[1m$ " + command + "\x1b[0m\x1b[2m   in "
+            + str(self.chat.cwd) + "\x1b[0m\r\n"
+        )
+        out.flush()
+        try:
+            code, output = run_shell(
+                command, self.chat.cwd, self.chat.child_umask, sys.stdin.fileno(), out.fileno()
+            )
+        except OSError as error:
+            code, output = 127, str(error)
+        finally:
+            out.write("\x1b[?2004h")
+            out.flush()
+            curses.reset_prog_mode()
+            self.win.clearok(True)
+        self.chat.append(
+            "shell", "\n".join(p for p in (f"$ {command}", output, f"[exit {code}]") if p)
+        )
+        self.anchor, self.scroll = None, 0
+        if code:
+            self.notice = f"Exit {code}"
+
+    def status(self):
+        chat = self.chat
+        start, summary = chat.context_start()
+        total, kept = chat.db.execute(
+            "SELECT count(*), count(*) FILTER (WHERE id > ?) FROM messages WHERE role != 'clear'",
+            (start,),
+        ).fetchone()
+        name = self.names.get((chat.agent, chat.model), chat.model or "Default")
+        since = " since /compact" if summary else " since /clear" if start else ""
+        return "\n".join(
+            [
+                f"- Agent: **{chat.agent.title()}** · {name}",
+                f"- Directory: `{chat.cwd}`",
+                "- Permissions: " + ("ask" if chat.ask_permissions else "configured"),
+                f"- Messages: {kept} in context{since}, {total} in this conversation",
+                f"- Each turn sends about {len(chat.prompt('')):,} characters of history"
+                " (recent messages up to 96,000, then handoff notes)",
+                f"- Queued messages: {chat.queued_count()}",
+                f"- Journal: `{chat.path}`",
+            ]
+        )
+
+    def show_command(self, title, args):
+        try:
+            result = subprocess.run(args, capture_output=True, timeout=30)
+            body = clean_output(result.stdout + result.stderr)
+            self.detail, self.detail_offset = (title, "```\n" + body + "\n```", None), 0
+        except (OSError, subprocess.SubprocessError) as error:
+            self.notice = str(error)
+
+    def show_diff(self):
+        def git(*args):
+            return subprocess.run(
+                ["git", "-C", str(self.chat.cwd), *args],
+                capture_output=True,
+                timeout=20,
+            )
+
+        try:
+            status = git("status", "--short")
+            if status.returncode:
+                self.notice = clean_output(status.stderr) or "Not a git repository."
+                return
+            diff = git("diff", "HEAD")
+            if diff.returncode:  # A repository without commits yet.
+                diff = git("diff")
+        except (OSError, subprocess.SubprocessError) as error:
+            self.notice = str(error)
+            return
+        changes, patch = clean_output(status.stdout), clean_output(diff.stdout)
+        if not changes:
+            self.notice = "No uncommitted changes."
+            return
+        body = "```\n" + changes + "\n```"
+        if patch:
+            body += "\n\n```diff\n" + patch[:100000] + "\n```"
+        self.detail, self.detail_offset = ("Uncommitted changes", body, None), 0
+
+    def copy_reply(self):
+        row = self.chat.db.execute(
+            "SELECT text FROM messages WHERE role LIKE 'claude/%' OR role LIKE 'codex/%' "
+            "ORDER BY id DESC LIMIT 1"
+        ).fetchone()
+        if not row:
+            self.notice = "No reply to copy yet."
+            return
+        for tool in (["pbcopy"], ["wl-copy"], ["xclip", "-selection", "clipboard"]):
+            try:
+                subprocess.run(tool, input=row[0].encode(), check=True, timeout=5)
+                break
+            except (OSError, subprocess.SubprocessError):
+                continue
+        else:  # Over ssh: ask the terminal through OSC 52.
+            sys.stdout.write("\x1b]52;c;" + base64.b64encode(row[0].encode()).decode() + "\x07")
+            sys.stdout.flush()
+        self.notice = "Copied the last reply."
 
     def start_next_queued(self):
         row = self.chat.next_queued()
@@ -818,7 +1123,23 @@ class Terminal:
                 if code or not self.completed:
                     self.chat.append("error", f"Turn ended (exit {code}). " + detail)
                 self.busy = False
+                turn = self.chat.turn_id
                 self.chat.finish_turn(self.completed and code == 0)
+                if self.compacting:
+                    self.compacting = False
+                    reply = self.chat.db.execute(
+                        "SELECT text FROM messages WHERE id > ? AND role LIKE ? "
+                        "ORDER BY id DESC LIMIT 1",
+                        (turn or 0, self.chat.agent + "/%"),
+                    ).fetchone()
+                    if not code and self.completed and reply:
+                        self.chat.clear(reply[0])
+                        self.anchor, self.scroll = None, 0
+                        self.notice = "Context compacted · Ctrl+T shows the summary"
+                        self.start_next_queued()
+                        continue
+                    if not code and self.completed:
+                        self.notice = "No summary came back · the context is unchanged"
                 if code or not self.completed:
                     self.notice = "Turn interrupted · /recover to inspect and resume"
                     if self.chat.queued_count():
@@ -985,8 +1306,10 @@ class Terminal:
             # sequences directly. Stop at the terminator so fast typing survives.
             self.win.timeout(40)
             seq = ""
+            alone = True
             try:
                 c = self.win.get_wch()
+                alone = False
                 if c in ("\r", "\n", curses.KEY_ENTER):
                     self.insert_text("\n")
                 elif c == "[":
@@ -1005,7 +1328,9 @@ class Terminal:
                 pass
             finally:
                 self.win.timeout(100)
-            if seq in ("[200~", "[201~"):
+            if alone and self.busy:
+                self.chat.stop()
+            elif seq in ("[200~", "[201~"):
                 self.pasting = seq == "[200~"
             elif seq in ("[13;2u", "[27;2;13~"):
                 self.insert_text("\n")

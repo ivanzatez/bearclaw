@@ -59,6 +59,10 @@ def handoff_facts(role, value):
         yield "Requests", value
     elif role == "tool":
         yield tool_facts(value)
+    elif role == "shell":
+        command, _, output = value.partition("\n")
+        yield "Commands and results", f"{command} (run by the user)\n{output[-350:]}"
+        return
     elif role == "review":
         yield "PR reviews", value
     elif role.split("/")[0] in ("claude", "codex", "assistant"):

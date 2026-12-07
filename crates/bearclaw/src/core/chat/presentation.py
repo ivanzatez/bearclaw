@@ -166,6 +166,7 @@ def message_lines(role, value, width, expanded, names):
     agent, _, model = role.partition("/")
     label = {
         "user": "You",
+        "compact": "You",
         "claude": "Claude",
         "codex": "Codex",
         "assistant": "Assistant",
@@ -176,6 +177,26 @@ def message_lines(role, value, width, expanded, names):
     }.get(agent, agent)
     if role == "activity":
         yield "call", True, styled_join(["▸ ", highlighted(value)])
+        return
+    if role == "clear":
+        title = (
+            ("Context compacted" if value else "Context cleared")
+            + ("" if expanded or not value else "  ·  Ctrl+T shows the summary")
+        )
+        yield "muted", False, fit_text("─── " + title + " " + "─" * width, width)
+        if value and expanded:
+            yield from formatted_lines("summary", value, width)
+        return
+    if role == "shell":
+        command, _, output = value.partition("\n")
+        yield "command", True, styled_join(
+            [painted("$ ", "muted"), highlighted(fit_text(command[2:], max(1, width - 2)))]
+        )
+        lines = output.splitlines()
+        if not expanded and len(lines) > 12:
+            yield "muted", False, f"  │ … {len(lines) - 12} earlier lines  ·  Ctrl+T shows all"
+            lines = lines[-12:]
+        yield from formatted_lines("tool", "\n".join(lines), width)
         return
     if role == "tool":
         title = tool_title(value).split("\n", 1)[0]
@@ -214,8 +235,9 @@ def message_lines(role, value, width, expanded, names):
             "summary": "code",
             "review": "code",
             "verification": "code",
+            "compact": "user",
         }.get(role, agent)
-        marker = {"user": "› ", "claude": "◆ ", "codex": "◆ ", "summary": "◇ "}.get(
+        marker = {"user": "› ", "compact": "› ", "claude": "◆ ", "codex": "◆ ", "summary": "◇ "}.get(
             agent, ""
         )
         yield tone, True, marker + label

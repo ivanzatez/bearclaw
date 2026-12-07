@@ -437,6 +437,124 @@ class SharedChatTest(unittest.TestCase):
                 [("first",), ("second\nline",), ("third",)],
             )
 
+    def test_clear_and_compact_start_a_new_context(self):
+        chat = Chat({**self.config, "source": {"cwd": str(self.root)}})
+        self.addCleanup(chat.close)
+        chat.append("user", "old quince request")
+        chat.append("assistant", "old orchard reply")
+        chat.append("tool", "padding " * 16000)
+        self.assertIn("old orchard reply", chat.prompt("next"))
+        chat.clear()
+        chat.append("user", "second topic")
+        prompt = chat.prompt("fresh start")
+        self.assertNotIn("old quince", prompt)
+        self.assertNotIn("padding", prompt)
+        self.assertIn("cleared the context", prompt)
+        self.assertIn("second topic", prompt)
+        self.assertNotIn("old quince", module["handoff_notes"](chat.db))
+        chat.clear("SUMMARY: keep the pear parser")
+        prompt = chat.prompt("go on")
+        self.assertIn("keep the pear parser", prompt)
+        self.assertNotIn("second topic", prompt)
+        self.assertTrue(chat.find_messages("quince"))
+
+    def test_shell_command_runs_on_a_terminal_and_keeps_plain_output(self):
+        read, write = os.pipe()
+        self.addCleanup(os.close, read)
+        null = os.open(os.devnull, os.O_RDONLY)
+        self.addCleanup(os.close, null)
+        try:
+            code, output = module["run_shell"](
+                "printf 'a\\033[31mred\\033[0m\\r\\nfifty%%\\rdone\\n'; pwd; test -t 0 && echo tty; exit 3",
+                str(self.root),
+                0o022,
+                null,
+                write,
+            )
+        finally:
+            os.close(write)
+        self.assertEqual(code, 3)
+        lines = output.splitlines()
+        self.assertEqual(lines[:2], ["ared", "done"])
+        self.assertEqual(Path(lines[2]).resolve(), self.root.resolve())
+        self.assertEqual(lines[3], "tty")
+        self.assertIn(b"fifty", os.read(read, 4096))
+
+    def test_local_commands_do_not_reach_the_agent(self):
+        from unittest.mock import Mock
+        import curses
+
+        config = {**self.config, "source": {"cwd": str(self.root)}}
+        with patch.dict(module, palette=lambda: {}), patch("subprocess.Popen"), patch(
+            "threading.Thread.start"
+        ):
+            chat = Chat(config)
+            self.addCleanup(chat.close)
+            chat.child_umask = 0o077
+            ui = module["Terminal"](Mock(), chat, False)
+            ui.poll_reviews = lambda: False
+
+            def submit(text):
+                ui.edit = text
+                ui.submit()
+
+            chat.append("user", "old pear question")
+            with patch.dict(module, run_shell=Mock(return_value=(3, "token expired"))), patch(
+                "curses.def_prog_mode"
+            ), patch("curses.endwin"), patch("curses.reset_prog_mode"), patch("sys.stdout"):
+                submit("!aws sso login")
+            self.assertFalse(ui.busy)
+            self.assertEqual(
+                chat.db.execute("SELECT role,text FROM messages ORDER BY id DESC").fetchone(),
+                ("shell", "$ aws sso login\ntoken expired\n[exit 3]"),
+            )
+            self.assertIn('role "shell"', chat.prompt("x"))
+            self.assertIn("token expired", chat.prompt("x"))
+
+            submit("/mcp")
+            self.assertIn("!codex", ui.notice)
+            submit("/help")
+            self.assertIn("/compact", ui.detail[1])
+            ui.detail = None
+            submit("/status")
+            self.assertIn("in context", ui.detail[1])
+            ui.detail = None
+            submit("/model def")
+            self.assertEqual((ui.query, ui.pick), ("def", 0))
+            ui.pick = None
+            self.assertFalse(ui.busy)
+
+            ui.busy = True
+            submit("/clear")
+            self.assertEqual(chat.context_start(), (0, ""))
+            ui.busy = False
+            submit("/new")
+            self.assertNotEqual(chat.context_start()[0], 0)
+            self.assertNotIn("aws sso login", chat.prompt("x"))
+
+            chat.append("user", "pears after clear")
+            submit("/compact pears")
+            self.assertTrue(ui.busy)
+            self.assertIn("Focus the summary on: pears", chat.stream.prompt)
+            self.assertIn("pears after clear", chat.stream.prompt)
+            ui.inbox.put(("assistant", "SUMMARY of pears"))
+            ui.inbox.put(("final", ""))
+            ui.inbox.put(("exit", (0, "")))
+            ui.receive()
+            self.assertFalse(ui.busy)
+            self.assertEqual(chat.context_start()[1], "SUMMARY of pears")
+            prompt = chat.prompt("x")
+            self.assertIn("SUMMARY of pears", prompt)
+            self.assertNotIn("pears after clear", prompt)
+
+            submit("/p-dev:review 12")
+            self.assertTrue(ui.busy)
+            self.assertIn("slash command", chat.stream.prompt)
+            chat.stop = Mock()
+            ui.win.get_wch.side_effect = curses.error
+            ui.key("\x1b")
+            chat.stop.assert_called_once()
+
     def test_multiline_draft_preserves_cursor_and_requires_enter_to_send(self):
         from unittest.mock import Mock
 
